@@ -11,11 +11,15 @@ import {
   recordPractice,
 } from "./state.js";
 import { loadState, saveState } from "./store.js";
+import { SyncError, syncMaterials } from "./sync.js";
 
 const MAX_TARGETS = 10;
 const view = document.getElementById("view");
 let state;
 let practice = null; // { targets: [expression], questions, question, answer, feedback }
+let syncing = null; // the sync run in flight, if any
+let syncAgain = false; // something changed while it was running
+let lastSync = { at: null, error: "" };
 
 // ---------- small DOM helpers (all model text goes in as text nodes) ----------
 function el(tag, attrs = {}, ...children) {
@@ -93,12 +97,59 @@ async function withBusy(button, label, action) {
   }
 }
 
+// ---------- sharing data between devices ----------
+function syncLine() {
+  if (syncing) return "正在同步…";
+  if (lastSync.error) return lastSync.error;
+  if (lastSync.at) return `上次同步：${lastSync.at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`;
+  return "";
+}
+
+function showSyncLine() {
+  const line = document.getElementById("sync-status");
+  if (line) line.textContent = syncLine();
+}
+
+async function runSync() {
+  const errorBefore = lastSync.error;
+  let gained = false;
+  do {
+    syncAgain = false;
+    try {
+      const { changed } = await syncMaterials(state);
+      if (changed) await saveState(state);
+      gained ||= changed;
+      lastSync = { at: new Date(), error: "" };
+    } catch (error) {
+      lastSync = { ...lastSync, error: error instanceof SyncError ? error.message : `同步出错：${error?.message ?? error}` };
+    }
+  } while (syncAgain);
+  syncing = null;
+  // The home screen lists the materials and reports a failed sync, so it is redrawn when either changed.
+  if ((location.hash || "#/") === "#/" && (gained || lastSync.error !== errorBefore)) materialsScreen();
+  showSyncLine();
+}
+
+// Brings this device and the shared file up to date. Safe to call at any time: runs never
+// overlap, and a call made during a run makes it go round once more.
+function syncNow() {
+  const { repo, token } = state.settings.sync;
+  if (!repo || !token) return Promise.resolve();
+  if (syncing) syncAgain = true;
+  else {
+    syncing = runSync();
+    showSyncLine();
+  }
+  return syncing;
+}
+
 // ---------- screens ----------
 function materialsScreen() {
   const due = dueExpressions(state).length;
   show(
     "素材",
     due > 0 && el("p", {}, el("a", { href: "#/review" }, `今天有 ${due} 个表达要复习`)),
+    lastSync.error && el("p", { class: "muted" }, `同步没成功：${lastSync.error}`),
     el("p", {}, el("a", { class: "button primary", href: "#/new" }, "添加素材")),
     state.materials.length === 0 && el("p", { class: "muted" }, "还没有素材。粘贴一段你想看的英文视频字幕开始。"),
     el(
@@ -134,6 +185,7 @@ function newMaterialScreen() {
           }
           const material = addMaterial(state, { title: title.value, text: transcript, expressions: result.expressions });
           await saveState(state);
+          syncNow();
           go(`#/m/${material.id}`);
         }),
     },
@@ -305,6 +357,7 @@ function feedbackBlock(feedback) {
           onclick: async () => {
             recordPractice(state, results);
             await saveState(state);
+            syncNow();
             practice = null;
             go("#/review");
           },
@@ -322,7 +375,7 @@ function settingsScreen() {
     notice("");
   };
   const providerField = (id) => {
-    const key = el("input", { id: `${id}-key`, type: "password", autocomplete: "off", value: s[id].key, placeholder: "只保存在这台手机上", onchange: (e) => ((s[id].key = e.target.value.trim()), save()) });
+    const key = el("input", { id: `${id}-key`, type: "password", autocomplete: "off", value: s[id].key, placeholder: "只保存在这台设备上", onchange: (e) => ((s[id].key = e.target.value.trim()), save()) });
     const model = el("input", { id: `${id}-model`, type: "text", autocomplete: "off", value: s[id].model, onchange: (e) => ((s[id].model = e.target.value.trim() || PROVIDERS[id].defaultModel), save()) });
     return [el("label", { for: `${id}-key` }, `${PROVIDERS[id].label} 密钥`), key, el("label", { for: `${id}-model` }, `${PROVIDERS[id].label} 模型`), model];
   };
@@ -338,6 +391,21 @@ function settingsScreen() {
         }),
     },
     "测试连接",
+  );
+  const syncButton = el(
+    "button",
+    {
+      class: "quiet",
+      type: "button",
+      onclick: () =>
+        withBusy(syncButton, "正在同步…", async () => {
+          if (!s.sync.repo || !s.sync.token) throw new Error("先填好仓库和同步令牌。");
+          await syncNow();
+          if (lastSync.error) throw new Error(lastSync.error);
+          notice("同步完成。");
+        }),
+    },
+    "立即同步",
   );
   const voices = englishVoices();
   const backup = el("textarea", { id: "backup", rows: 4, placeholder: "导出的备份会出现在这里；要导入就把备份粘贴进来" });
@@ -364,8 +432,16 @@ function settingsScreen() {
     el("label", { for: "rate" }, "语速"),
     el("input", { id: "rate", type: "range", min: "0.6", max: "1.2", step: "0.1", value: String(s.rate), onchange: (e) => ((s.rate = Number(e.target.value)), save()) }),
     el("p", { class: "actions" }, speakButton("This is how fast I will read to you.", "试听")),
+    el("h2", {}, "同步"),
+    el("p", { class: "muted" }, "素材和复习进度存进你 GitHub 上的一个私有仓库，几台设备共用。密钥不会同步。"),
+    el("label", { for: "sync-repo" }, "仓库"),
+    el("input", { id: "sync-repo", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "用户名/仓库名", value: s.sync.repo, onchange: (e) => ((s.sync.repo = e.target.value.trim()), save()) }),
+    el("label", { for: "sync-token" }, "同步令牌"),
+    el("input", { id: "sync-token", type: "password", autocomplete: "off", placeholder: "只保存在这台设备上", value: s.sync.token, onchange: (e) => ((s.sync.token = e.target.value.trim()), save()) }),
+    el("p", { class: "actions" }, syncButton),
+    el("p", { id: "sync-status", class: "muted" }, syncLine()),
     el("h2", {}, "备份"),
-    el("p", { class: "muted" }, "学习记录只存在这台手机上。备份里不包含密钥。"),
+    el("p", { class: "muted" }, "不开同步时，用它在设备之间手动搬数据。备份里不包含密钥和令牌。"),
     backup,
     el(
       "p",
@@ -378,9 +454,10 @@ function settingsScreen() {
           type: "button",
           onclick: async () => {
             try {
-              const added = importBackup(state, backup.value);
+              const merged = importBackup(state, backup.value);
               await saveState(state);
-              notice(`已导入 ${added} 份素材。`);
+              syncNow();
+              notice(merged.added > 0 ? `已导入 ${merged.added} 份素材。` : merged.changed ? "素材都已存在，已合并复习进度。" : "备份里没有新的内容。");
             } catch (error) {
               notice(error.message);
             }
@@ -406,9 +483,15 @@ function route() {
 
 async function start() {
   state = await loadState();
+  // Hosted at <user>.github.io, the data repository defaults to that user's speaking-app-data.
+  if (!state.settings.sync.repo && location.hostname.endsWith(".github.io")) {
+    state.settings.sync.repo = `${location.hostname.split(".")[0]}/speaking-app-data`;
+  }
   window.addEventListener("hashchange", route);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && syncNow());
   if ("speechSynthesis" in window) window.speechSynthesis.onvoiceschanged = () => location.hash === "#/settings" && settingsScreen();
   route();
+  syncNow();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 }
 

@@ -3,83 +3,7 @@
 // behaviour: what it sends, what it shows, what it saves. They do not prove the real services answer.
 import { expect, test } from "@playwright/test";
 
-const CLAUDE = "https://api.anthropic.com/v1/messages";
-const DEEPSEEK = "https://api.deepseek.com/anthropic/v1/messages";
-const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
-
-const TRANSCRIPT =
-  "When I started learning to cook I was completely out of my depth. I would burn things, give up halfway and order " +
-  "takeaway. Then a friend told me to stick with one simple recipe until I could make it with my eyes closed. From that " +
-  "day on I was locked in. It did not happen overnight, but little by little I got the hang of it, and now cooking is " +
-  "second nature to me.";
-
-const EXPRESSIONS = [
-  ["out of one's depth", "力不从心", "形容面对超出自己能力的事。", "I felt out of my depth in the first meeting."],
-  ["get the hang of", "掌握窍门", "说慢慢学会做某件事。", "You will get the hang of it after a few tries."],
-  ["second nature", "习以为常的本能", "形容做得很熟、不用想。", "Driving on the left is second nature to me now."],
-  ["stick with", "坚持做", "表示不放弃、继续用同一个办法。", "Stick with the plan for a month."],
-].map(([phrase, meaning_zh, usage_zh, example]) => ({ phrase, meaning_zh, usage_zh, example, everyday: true }));
-
-const QUESTIONS = [
-  "Tell me about a skill that felt impossible at first.",
-  "What is something you now do without thinking?",
-  "Describe a time you almost gave up on something.",
-  "How do you usually learn a new tool?",
-  "What habit took you the longest to build?",
-];
-
-const FEEDBACK = {
-  overall_zh: "意思表达清楚，用上了两个目标表达。主要问题是时态前后不一致。",
-  corrections: [{ original: "I am out of my depth last year", better: "I was out of my depth last year", why_zh: "说过去的事要用过去时。" }],
-  better_version: "Last year I was out of my depth with driving, but after a month I got the hang of it.",
-  targets: [
-    { phrase: "out of one's depth", used: true, correct: true, note_zh: "用得自然。" },
-    { phrase: "get the hang of", used: true, correct: false, note_zh: "后面要接 it 或名词。" },
-    { phrase: "second nature", used: false, correct: false, note_zh: "可以说 now it is second nature to me。" },
-  ],
-};
-
-const reply = (object) => ({
-  id: "msg_test",
-  type: "message",
-  role: "assistant",
-  model: "test",
-  content: [{ type: "text", text: JSON.stringify(object) }],
-  stop_reason: "end_turn",
-  stop_sequence: null,
-  usage: { input_tokens: 1, output_tokens: 1 },
-});
-
-// Answers model requests in order and records what the app sent.
-async function standIn(page, url, replies) {
-  const sent = [];
-  await page.route(url, async (route) => {
-    const request = route.request();
-    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS });
-    sent.push({ url: request.url(), headers: request.headers(), body: request.postDataJSON() });
-    const next = replies.shift();
-    if (!next) return route.fulfill({ status: 500, headers: CORS, json: { type: "error", error: { type: "api_error", message: "no reply prepared" } } });
-    await route.fulfill({ status: next.status ?? 200, headers: CORS, json: next.status ? next.json : reply(next) });
-  });
-  return sent;
-}
-
-function watchConsole(page) {
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
-  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
-  return errors;
-}
-
-// One folder per screen width, so phone and desktop shots sit side by side.
-// The window is stretched to the page height first, so the bottom bar is drawn at the bottom of a long page.
-async function shot(page, name) {
-  const size = page.viewportSize();
-  const height = await page.evaluate(() => document.documentElement.scrollHeight);
-  await page.setViewportSize({ width: size.width, height: Math.max(size.height, height) });
-  await page.screenshot({ path: `${process.env.SHOT_DIR ?? "screenshots/after"}/${test.info().project.name}/${name}.png` });
-  await page.setViewportSize(size);
-}
+import { ANSWER, APP, CLAUDE, DEEPSEEK, EXPRESSIONS, FEEDBACK, QUESTIONS, TRANSCRIPT, shot, standIn, watchConsole } from "./helpers.js";
 
 test.use({ serviceWorkers: "block" });
 
@@ -135,15 +59,14 @@ test("add a material, practise three expressions, get feedback, and see them com
   await page.getByRole("button", { name: QUESTIONS[0] }).click();
   await page.getByRole("button", { name: "提交回答" }).click();
   await expect(page.getByRole("status")).toHaveText("回答太短了，多说几句再提交。");
-  const answer = "I am out of my depth last year when I learn driving but after a month I get the hang of";
-  await page.getByLabel("你的回答").fill(answer);
+  await page.getByLabel("你的回答").fill(ANSWER);
   await page.getByRole("button", { name: "提交回答" }).click();
 
   await expect(page.getByRole("heading", { name: "反馈" })).toBeVisible();
   await expect(page.getByText("用了，但不对")).toBeVisible();
   await expect(page.getByText("没用上")).toBeVisible();
   await expect(page.getByText(FEEDBACK.better_version)).toBeVisible();
-  expect(sent[2].body.messages[0].content).toContain(answer);
+  expect(sent[2].body.messages[0].content).toContain(ANSWER);
   await shot(page, "06-feedback");
 
   await page.getByRole("button", { name: "完成这一题" }).click();
@@ -221,7 +144,7 @@ test("a backup exported on one phone restores the materials on another, without 
   expect(backup).not.toContain("test-claude-key");
 
   const other = await (await browser.newContext({ serviceWorkers: "block" })).newPage();
-  await other.goto("http://localhost:4173/#/settings");
+  await other.goto(`${APP}/#/settings`);
   await other.locator("#backup").fill(backup);
   await other.getByRole("button", { name: "导入" }).click();
   await expect(other.getByRole("status")).toHaveText("已导入 1 份素材。");

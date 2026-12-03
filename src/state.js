@@ -15,6 +15,7 @@ export function emptyState() {
       deepseek: { key: "", model: PROVIDERS.deepseek.defaultModel },
       voice: "",
       rate: 0.9,
+      sync: { repo: "", token: "" },
     },
     materials: [],
   };
@@ -58,12 +59,13 @@ export function recordPractice(state, results, now = new Date()) {
   }
 }
 
-// Backups never contain API keys: a backup file may be shared or stored anywhere.
+// A backup holds the materials and review progress, and never the API keys or the sync token:
+// it may be pasted anywhere, and it is also what the sync file in the user's repository contains.
 export function exportBackup(state) {
   return JSON.stringify({ app: "speaking-app", version: state.version, materials: state.materials }, null, 2);
 }
 
-export function importBackup(state, json) {
+export function parseBackup(json) {
   let data;
   try {
     data = JSON.parse(json);
@@ -73,8 +75,48 @@ export function importBackup(state, json) {
   if (data?.app !== "speaking-app" || !Array.isArray(data.materials)) {
     throw new Error("这不是本软件导出的备份。");
   }
-  const known = new Set(state.materials.map((m) => m.id));
-  const added = data.materials.filter((m) => m && m.id && Array.isArray(m.expressions) && !known.has(m.id));
-  state.materials.push(...added);
-  return added.length;
+  return data.materials.filter((m) => m && m.id && Array.isArray(m.expressions));
+}
+
+const reviewedAt = (card) => (card ? new Date(card.last_review ?? 0).getTime() : -1);
+
+// Folds another copy of the materials (a backup, or what another device saved) into this one.
+// Nothing is dropped: materials are combined, and for an expression practised in both copies
+// the more recent review wins. `ahead` says this copy holds something the other one lacks,
+// which is the only case where the other copy needs to be written back.
+export function mergeMaterials(state, theirs) {
+  const result = { added: 0, changed: false, ahead: false };
+  const mine = new Map(state.materials.map((m) => [m.id, m]));
+  for (const other of theirs) {
+    const material = mine.get(other.id);
+    if (!material) {
+      state.materials.push(other);
+      result.added += 1;
+      continue;
+    }
+    const expressions = new Map(material.expressions.map((e) => [e.id, e]));
+    for (const theirExpression of other.expressions) {
+      const expression = expressions.get(theirExpression.id);
+      if (!expression) {
+        material.expressions.push(theirExpression);
+        result.changed = true;
+      } else if (reviewedAt(theirExpression.card) > reviewedAt(expression.card)) {
+        expression.card = theirExpression.card;
+        result.changed = true;
+      } else if (reviewedAt(theirExpression.card) < reviewedAt(expression.card)) {
+        result.ahead = true;
+      }
+    }
+    if (material.expressions.length > other.expressions.length) result.ahead = true;
+  }
+  if (result.added > 0) {
+    result.changed = true;
+    state.materials.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))); // newest first, as when adding
+  }
+  if (state.materials.length > theirs.length) result.ahead = true;
+  return result;
+}
+
+export function importBackup(state, json) {
+  return mergeMaterials(state, parseBackup(json));
 }
