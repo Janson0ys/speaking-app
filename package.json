@@ -1,0 +1,23 @@
+{
+  "name": "speaking-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node serve.mjs",
+    "test:unit": "node --test \"tests/unit/*.test.js\"",
+    "test:e2e": "npm run build && playwright test",
+    "test": "npm run test:unit && npm run test:e2e",
+    "deploy": "npm run build && node tools/deploy.mjs",
+    "check:live": "node tools/check-live.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "ts-fsrs": "^6.0.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "esbuild": "^0.28.2"
+  }
+}

@@ -1,0 +1,129 @@
+/* Three font sizes (20 / 16 / 14), one radius, greys plus one accent for the main action. */
+:root {
+  --bg: #ffffff;
+  --text: #111111;
+  --muted: #666666;
+  --field: #f2f2f2;
+  --line: #d0d0d0;
+  --accent: #1257c9;
+  --on-accent: #ffffff;
+  --radius: 8px;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111111;
+    --text: #f2f2f2;
+    --muted: #a0a0a0;
+    --field: #222222;
+    --line: #444444;
+    --accent: #6ea2ff;
+    --on-accent: #111111;
+  }
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(120px + env(safe-area-inset-bottom));
+}
+
+h1 { font-size: 20px; line-height: 1.3; margin: 8px 0 20px; }
+h2 { font-size: 16px; margin: 32px 0 8px; }
+p { margin: 0 0 12px; }
+a { color: inherit; }
+s { text-decoration-thickness: 1px; }
+
+.muted { color: var(--muted); font-size: 14px; }
+.example, .question { overflow-wrap: anywhere; }
+.speakable { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.speakable button { flex: none; }
+.question { font-weight: 600; }
+
+.list { list-style: none; margin: 0; padding: 0; }
+.list > li { margin: 0 0 24px; }
+.list > li > a { display: block; font-weight: 600; text-decoration: none; }
+.list p { margin: 0 0 4px; }
+
+.targets { margin: 0 0 20px; padding-left: 20px; }
+.pick { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.pick input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.verdict { margin-left: 8px; color: var(--muted); font-size: 14px; }
+
+label { display: block; margin: 16px 0 6px; font-size: 14px; color: var(--muted); }
+label.pick { margin: 0 0 4px; font-size: 16px; color: inherit; }
+input[type="text"], input[type="password"], textarea, select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  display: block;
+}
+textarea { resize: vertical; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+button, .button {
+  display: inline-block;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+  text-decoration: none;
+  cursor: pointer;
+}
+button.primary, .button.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.quiet { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+button.choice { width: 100%; text-align: left; }
+button:disabled { opacity: 0.5; cursor: default; }
+.actions { display: flex; gap: 8px; margin-top: 12px; }
+.sticky { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); margin-top: 24px; }
+.sticky button { width: 100%; }
+
+#notice {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(56px + env(safe-area-inset-bottom));
+  margin: 0;
+  padding: 10px 16px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 14px;
+}
+
+nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+nav a {
+  flex: 0 1 213px;
+  padding: 16px 0;
+  text-align: center;
+  text-decoration: none;
+  font-size: 14px;
+  color: var(--muted);
+}
+nav a[aria-current] { color: var(--text); font-weight: 600; }

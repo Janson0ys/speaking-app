@@ -1,0 +1,415 @@
+import { ask } from "./llm.js";
+import { extractTask, feedbackTask, questionsTask } from "./prompts.js";
+import { englishVoices, speak } from "./speech.js";
+import {
+  PROVIDERS,
+  addMaterial,
+  dueExpressions,
+  exportBackup,
+  findExpression,
+  importBackup,
+  recordPractice,
+} from "./state.js";
+import { loadState, saveState } from "./store.js";
+
+const MAX_TARGETS = 10;
+const view = document.getElementById("view");
+let state;
+let practice = null; // { targets: [expression], questions, question, answer, feedback }
+
+// ---------- small DOM helpers (all model text goes in as text nodes) ----------
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (name === "class") node.className = value;
+    else if (value === true) node.setAttribute(name, "");
+    else if (value !== false && value != null) node.setAttribute(name, value);
+  }
+  for (const child of children.flat()) {
+    if (child == null || child === false) continue;
+    node.append(child.nodeType ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function show(title, ...children) {
+  view.replaceChildren(el("h1", {}, title), ...children.flat().filter(Boolean));
+  window.scrollTo(0, 0);
+  const hash = location.hash || "#/";
+  const tab = hash.startsWith("#/review") ? "#/review" : hash.startsWith("#/settings") ? "#/settings" : hash === "#/practice" ? "" : "#/";
+  for (const link of document.querySelectorAll("nav a")) {
+    link.toggleAttribute("aria-current", link.getAttribute("href") === tab);
+  }
+}
+
+const go = (hash) => {
+  if (location.hash === hash) route();
+  else location.hash = hash;
+};
+
+function speakButton(text, label = "朗读") {
+  return el(
+    "button",
+    {
+      class: "quiet",
+      type: "button",
+      onclick: () => {
+        try {
+          speak(text, state.settings);
+        } catch (error) {
+          notice(error.message);
+        }
+      },
+    },
+    label,
+  );
+}
+
+// A line of English with its read-aloud button at the end of the row.
+function speakable(text, kind) {
+  return el("p", { class: `speakable ${kind}` }, el("span", {}, text), speakButton(text));
+}
+
+function notice(message) {
+  const box = document.getElementById("notice");
+  box.textContent = message;
+  box.hidden = !message;
+}
+
+// Runs a model call with the button disabled and errors shown in place.
+async function withBusy(button, label, action) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  notice("");
+  try {
+    await action();
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+// ---------- screens ----------
+function materialsScreen() {
+  const due = dueExpressions(state).length;
+  show(
+    "素材",
+    due > 0 && el("p", {}, el("a", { href: "#/review" }, `今天有 ${due} 个表达要复习`)),
+    el("p", {}, el("a", { class: "button primary", href: "#/new" }, "添加素材")),
+    state.materials.length === 0 && el("p", { class: "muted" }, "还没有素材。粘贴一段你想看的英文视频字幕开始。"),
+    el(
+      "ul",
+      { class: "list" },
+      state.materials.map((m) =>
+        el(
+          "li",
+          {},
+          el("a", { href: `#/m/${m.id}` }, m.title),
+          el("span", { class: "muted" }, `${m.expressions.length} 个表达 · ${new Date(m.createdAt).toLocaleDateString("zh-CN")}`),
+        ),
+      ),
+    ),
+  );
+}
+
+function newMaterialScreen() {
+  const title = el("input", { id: "title", type: "text", placeholder: "比如视频标题", autocomplete: "off" });
+  const text = el("textarea", { id: "transcript", rows: 10, placeholder: "把字幕文本粘贴到这里" });
+  const submit = el(
+    "button",
+    {
+      class: "primary",
+      type: "button",
+      onclick: () =>
+        withBusy(submit, "正在提取，约需半分钟…", async () => {
+          const transcript = text.value.trim();
+          if (transcript.length < 200) throw new Error("字幕太短了，至少粘贴一两分钟的内容。");
+          const result = await ask(state.settings, extractTask(transcript));
+          if (!Array.isArray(result.expressions) || result.expressions.length === 0) {
+            throw new Error("没有提取到表达，请换一段素材再试。");
+          }
+          const material = addMaterial(state, { title: title.value, text: transcript, expressions: result.expressions });
+          await saveState(state);
+          go(`#/m/${material.id}`);
+        }),
+    },
+    "提取表达",
+  );
+  show(
+    "添加素材",
+    el("label", { for: "title" }, "标题"),
+    title,
+    el("label", { for: "transcript" }, "字幕"),
+    text,
+    el("p", { class: "actions" }, submit),
+  );
+}
+
+function expressionItem(e, picked, onToggle) {
+  return el(
+    "li",
+    { class: "expression" },
+    el(
+      "label",
+      { class: "pick" },
+      el("input", { type: "checkbox", checked: picked.has(e.id), onchange: (ev) => onToggle(e.id, ev.target.checked) }),
+      el("strong", {}, e.phrase),
+    ),
+    el("p", {}, e.meaning_zh),
+    el("p", { class: "muted" }, e.usage_zh),
+    speakable(e.example, "example"),
+  );
+}
+
+function pickList(expressions, preselected) {
+  const picked = new Set(preselected);
+  const start = el("button", { class: "primary", type: "button", onclick: () => startPractice([...picked]) });
+  const refresh = () => {
+    start.textContent = `练习选中的 ${picked.size} 个`;
+    start.disabled = picked.size === 0 || picked.size > MAX_TARGETS;
+  };
+  const onToggle = (id, on) => {
+    if (on) picked.add(id);
+    else picked.delete(id);
+    refresh();
+  };
+  refresh();
+  return [
+    el("ul", { class: "list" }, expressions.map((e) => expressionItem(e, picked, onToggle))),
+    el("p", { class: "sticky" }, start),
+  ];
+}
+
+function materialScreen(id) {
+  const material = state.materials.find((m) => m.id === id);
+  if (!material) return go("#/");
+  const fresh = material.expressions.filter((e) => !e.card).slice(0, 3);
+  const preselected = (fresh.length ? fresh : material.expressions.slice(0, 3)).map((e) => e.id);
+  show(
+    material.title,
+    el("p", { class: "muted" }, "先把下面的表达读懂，再去看视频。看完回来挑 3 个开口练。"),
+    pickList(material.expressions, preselected),
+  );
+}
+
+function reviewScreen() {
+  const due = dueExpressions(state);
+  if (due.length === 0) {
+    return show("复习", el("p", { class: "muted" }, "今天没有到期的表达。练过的表达会按记忆规律排到之后的日子。"));
+  }
+  show("复习", el("p", { class: "muted" }, `${due.length} 个表达到期了。`), pickList(due, due.slice(0, 3).map((e) => e.id)));
+}
+
+function startPractice(ids) {
+  const targets = ids.map((id) => findExpression(state, id)).filter(Boolean);
+  if (targets.length === 0) return;
+  practice = { targets, questions: null, question: "", answer: "", feedback: null };
+  go("#/practice");
+}
+
+function practiceScreen() {
+  if (!practice) return go("#/");
+  const phrases = practice.targets.map((t) => t.phrase);
+  const targetList = el("ul", { class: "targets" }, practice.targets.map((t) => el("li", {}, el("strong", {}, t.phrase), " ", t.meaning_zh)));
+
+  if (!practice.question) {
+    const load = el(
+      "button",
+      {
+        class: practice.questions ? "quiet" : "primary",
+        type: "button",
+        onclick: () =>
+          withBusy(load, "正在出题…", async () => {
+            const result = await ask(state.settings, questionsTask(phrases));
+            if (!Array.isArray(result.questions) || result.questions.length === 0) throw new Error("没有出成题，请再试一次。");
+            practice.questions = result.questions;
+            practiceScreen();
+          }),
+      },
+      practice.questions ? "换一批题" : "出题",
+    );
+    return show(
+      "练习",
+      targetList,
+      practice.questions &&
+        el(
+          "ul",
+          { class: "list" },
+          practice.questions.map((q) =>
+            el("li", {}, el("button", { class: "choice", type: "button", onclick: () => ((practice.question = q), practiceScreen()) }, q)),
+          ),
+        ),
+      el("p", { class: "actions" }, load),
+    );
+  }
+
+  const answer = el("textarea", { id: "answer", rows: 7, placeholder: "点这里，再点键盘上的麦克风用英语回答" }, practice.answer);
+  const submit = el(
+    "button",
+    {
+      class: practice.feedback ? "" : "primary",
+      type: "button",
+      onclick: () =>
+        withBusy(submit, "正在批改…", async () => {
+          practice.answer = answer.value.trim();
+          if (practice.answer.split(/\s+/).length < 8) throw new Error("回答太短了，多说几句再提交。");
+          practice.feedback = await ask(state.settings, feedbackTask({ question: practice.question, phrases, answer: practice.answer }));
+          practiceScreen();
+        }),
+    },
+    practice.feedback ? "重新提交" : "提交回答",
+  );
+  show(
+    "练习",
+    targetList,
+    speakable(practice.question, "question"),
+    el("label", { for: "answer" }, "你的回答"),
+    answer,
+    el("p", { class: "actions" }, submit),
+    practice.feedback && feedbackBlock(practice.feedback),
+  );
+}
+
+function feedbackBlock(feedback) {
+  const results = practice.targets.map((t) => {
+    const found = (feedback.targets ?? []).find((x) => x.phrase?.toLowerCase() === t.phrase.toLowerCase());
+    return { id: t.id, phrase: t.phrase, used: Boolean(found?.used), correct: Boolean(found?.correct), note: found?.note_zh ?? "" };
+  });
+  const verdict = (r) => (r.used ? (r.correct ? "用对了" : "用了，但不对") : "没用上");
+  return el(
+    "section",
+    { id: "feedback" },
+    el("h2", {}, "反馈"),
+    el("p", {}, feedback.overall_zh),
+    el("ul", { class: "list" }, results.map((r) => el("li", {}, el("strong", {}, r.phrase), el("span", { class: "verdict" }, verdict(r)), el("p", { class: "muted" }, r.note)))),
+    (feedback.corrections ?? []).length > 0 && el("h2", {}, "要改的地方"),
+    el(
+      "ul",
+      { class: "list" },
+      (feedback.corrections ?? []).map((c) => el("li", {}, el("p", { class: "muted" }, el("s", {}, c.original)), el("p", {}, c.better), el("p", { class: "muted" }, c.why_zh))),
+    ),
+    el("h2", {}, "更好的说法"),
+    speakable(feedback.better_version, "example"),
+    el(
+      "p",
+      { class: "actions" },
+      el(
+        "button",
+        {
+          class: "primary",
+          type: "button",
+          onclick: async () => {
+            recordPractice(state, results);
+            await saveState(state);
+            practice = null;
+            go("#/review");
+          },
+        },
+        "完成这一题",
+      ),
+    ),
+  );
+}
+
+function settingsScreen() {
+  const s = state.settings;
+  const save = async () => {
+    await saveState(state);
+    notice("");
+  };
+  const providerField = (id) => {
+    const key = el("input", { id: `${id}-key`, type: "password", autocomplete: "off", value: s[id].key, placeholder: "只保存在这台手机上", onchange: (e) => ((s[id].key = e.target.value.trim()), save()) });
+    const model = el("input", { id: `${id}-model`, type: "text", autocomplete: "off", value: s[id].model, onchange: (e) => ((s[id].model = e.target.value.trim() || PROVIDERS[id].defaultModel), save()) });
+    return [el("label", { for: `${id}-key` }, `${PROVIDERS[id].label} 密钥`), key, el("label", { for: `${id}-model` }, `${PROVIDERS[id].label} 模型`), model];
+  };
+  const test = el(
+    "button",
+    {
+      class: "quiet",
+      type: "button",
+      onclick: () =>
+        withBusy(test, "正在测试…", async () => {
+          const result = await ask(s, { system: "Reply with JSON only.", user: 'Reply with {"ok":true}.', shape: '{"ok":true}', schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false } });
+          notice(result.ok ? `${PROVIDERS[s.provider].label} 连接正常。` : "连上了，但返回的内容不对。");
+        }),
+    },
+    "测试连接",
+  );
+  const voices = englishVoices();
+  const backup = el("textarea", { id: "backup", rows: 4, placeholder: "导出的备份会出现在这里；要导入就把备份粘贴进来" });
+  show(
+    "设置",
+    el("h2", {}, "模型"),
+    el("label", { for: "provider" }, "当前使用"),
+    el(
+      "select",
+      { id: "provider", onchange: (e) => ((s.provider = e.target.value), save()) },
+      Object.entries(PROVIDERS).map(([id, p]) => el("option", { value: id, selected: s.provider === id }, p.label)),
+    ),
+    providerField("claude"),
+    providerField("deepseek"),
+    el("p", { class: "actions" }, test),
+    el("h2", {}, "朗读"),
+    el("label", { for: "voice" }, "声音"),
+    el(
+      "select",
+      { id: "voice", onchange: (e) => ((s.voice = e.target.value), save()) },
+      el("option", { value: "" }, "系统默认"),
+      voices.map((v) => el("option", { value: v.voiceURI, selected: s.voice === v.voiceURI }, `${v.name}（${v.lang}）`)),
+    ),
+    el("label", { for: "rate" }, "语速"),
+    el("input", { id: "rate", type: "range", min: "0.6", max: "1.2", step: "0.1", value: String(s.rate), onchange: (e) => ((s.rate = Number(e.target.value)), save()) }),
+    el("p", { class: "actions" }, speakButton("This is how fast I will read to you.", "试听")),
+    el("h2", {}, "备份"),
+    el("p", { class: "muted" }, "学习记录只存在这台手机上。备份里不包含密钥。"),
+    backup,
+    el(
+      "p",
+      { class: "actions" },
+      el("button", { class: "quiet", type: "button", onclick: () => ((backup.value = exportBackup(state)), backup.select()) }, "导出"),
+      el(
+        "button",
+        {
+          class: "quiet",
+          type: "button",
+          onclick: async () => {
+            try {
+              const added = importBackup(state, backup.value);
+              await saveState(state);
+              notice(`已导入 ${added} 份素材。`);
+            } catch (error) {
+              notice(error.message);
+            }
+          },
+        },
+        "导入",
+      ),
+    ),
+  );
+}
+
+// ---------- routing ----------
+function route() {
+  notice("");
+  const hash = location.hash || "#/";
+  if (hash.startsWith("#/m/")) return materialScreen(hash.slice(4));
+  if (hash === "#/new") return newMaterialScreen();
+  if (hash === "#/practice") return practiceScreen();
+  if (hash === "#/review") return reviewScreen();
+  if (hash === "#/settings") return settingsScreen();
+  return materialsScreen();
+}
+
+async function start() {
+  state = await loadState();
+  window.addEventListener("hashchange", route);
+  if ("speechSynthesis" in window) window.speechSynthesis.onvoiceschanged = () => location.hash === "#/settings" && settingsScreen();
+  route();
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+start();

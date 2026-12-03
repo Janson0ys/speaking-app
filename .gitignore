@@ -1,0 +1,15 @@
+node_modules/
+test-results/
+playwright-report/
+
+# built by `npm run build`
+site/app.js
+site/sw.js
+
+# rewritten by every test run
+screenshots/
+
+# private notes and third-party reference material: kept on this computer only
+ref/
+docs/
+方案.md
