@@ -6,6 +6,28 @@ export const PROVIDERS = {
   deepseek: { label: "DeepSeek", baseURL: "https://api.deepseek.com/anthropic", defaultModel: "deepseek-flash" },
 };
 
+// Azure neural voices offered for read-aloud; the names are Azure's own voice ids.
+export const AZURE_VOICES = [
+  { id: "en-US-AvaNeural", label: "Ava（美音，女）" },
+  { id: "en-US-AndrewNeural", label: "Andrew（美音，男）" },
+  { id: "en-US-EmmaNeural", label: "Emma（美音，女）" },
+  { id: "en-US-BrianNeural", label: "Brian（美音，男）" },
+  { id: "en-GB-SoniaNeural", label: "Sonia（英音，女）" },
+  { id: "en-GB-RyanNeural", label: "Ryan（英音，男）" },
+  { id: "en-AU-NatashaNeural", label: "Natasha（澳音，女）" },
+  { id: "en-AU-WilliamNeural", label: "William（澳音，男）" },
+];
+
+// Kokoro voices offered for read-aloud, the best-rated of its list first; the ids are Kokoro's own.
+export const KOKORO_VOICES = [
+  { id: "af_heart", label: "Heart（美音，女）" },
+  { id: "af_bella", label: "Bella（美音，女）" },
+  { id: "am_michael", label: "Michael（美音，男）" },
+  { id: "am_fenrir", label: "Fenrir（美音，男）" },
+  { id: "bf_emma", label: "Emma（英音，女）" },
+  { id: "bm_george", label: "George（英音，男）" },
+];
+
 export function emptyState() {
   return {
     version: 1,
@@ -13,8 +35,11 @@ export function emptyState() {
       provider: "claude",
       claude: { key: "", model: PROVIDERS.claude.defaultModel },
       deepseek: { key: "", model: PROVIDERS.deepseek.defaultModel },
+      reader: "system", // who reads aloud: "system" (the browser's voice), "kokoro" or "azure"
       voice: "",
       rate: 0.9,
+      kokoro: { voice: KOKORO_VOICES[0].id },
+      azure: { key: "", region: "", voice: AZURE_VOICES[0].id },
       sync: { repo: "", token: "" },
     },
     materials: [],

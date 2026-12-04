@@ -1,7 +1,9 @@
 import { ask } from "./llm.js";
 import { extractTask, feedbackTask, questionsTask } from "./prompts.js";
-import { englishVoices, speak } from "./speech.js";
+import { englishVoices, regionId, speak } from "./speech.js";
 import {
+  AZURE_VOICES,
+  KOKORO_VOICES,
   PROVIDERS,
   addMaterial,
   dueExpressions,
@@ -52,22 +54,10 @@ const go = (hash) => {
   else location.hash = hash;
 };
 
+// The button stays disabled while the audio is being made; what the wait is for shows as a notice.
 function speakButton(text, label = "朗读") {
-  return el(
-    "button",
-    {
-      class: "quiet",
-      type: "button",
-      onclick: () => {
-        try {
-          speak(text, state.settings);
-        } catch (error) {
-          notice(error.message);
-        }
-      },
-    },
-    label,
-  );
+  const button = el("button", { class: "quiet", type: "button", onclick: () => withBusy(button, label, () => speak(text, state.settings, notice)) }, label);
+  return button;
 }
 
 // A line of English with its read-aloud button at the end of the row.
@@ -81,7 +71,7 @@ function notice(message) {
   box.hidden = !message;
 }
 
-// Runs a model call with the button disabled and errors shown in place.
+// Runs a call to an outside service with the button disabled and errors shown in place.
 async function withBusy(button, label, action) {
   const original = button.textContent;
   button.disabled = true;
@@ -407,7 +397,38 @@ function settingsScreen() {
     },
     "立即同步",
   );
-  const voices = englishVoices();
+  // Each way of reading aloud has its own fields; only those of the chosen one are shown.
+  const voiceList = (id, label, chosen, options, onchange) => [
+    el("label", { for: id }, label),
+    el("select", { id, onchange }, options.map(([value, name]) => el("option", { value, selected: chosen === value }, name))),
+  ];
+  const readers = {
+    system: el(
+      "div",
+      {},
+      voiceList("voice", "系统声音", s.voice, [["", "自动选择"], ...englishVoices().map((v) => [v.voiceURI, `${v.name}（${v.lang}）`])], (e) => ((s.voice = e.target.value), save())),
+    ),
+    kokoro: el(
+      "div",
+      {},
+      el("p", { class: "muted note" }, "开源的 Kokoro 声音，在这台设备上运行，不用账号。第一次朗读要下载约 110 MB，请连 Wi-Fi；之后不联网也能读。"),
+      voiceList("kokoro-voice", "Kokoro 声音", s.kokoro.voice, KOKORO_VOICES.map((v) => [v.id, v.label]), (e) => ((s.kokoro.voice = e.target.value), save())),
+    ),
+    azure: el(
+      "div",
+      {},
+      el("p", { class: "muted note" }, "微软的云端声音，需要 Azure 语音密钥。"),
+      el("label", { for: "azure-key" }, "Azure 语音密钥"),
+      el("input", { id: "azure-key", type: "password", autocomplete: "off", placeholder: "只保存在这台设备上", value: s.azure.key, onchange: (e) => ((s.azure.key = e.target.value.trim()), save()) }),
+      el("label", { for: "azure-region" }, "Azure 区域"),
+      el("input", { id: "azure-region", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "例如 australiaeast", value: s.azure.region, onchange: (e) => ((s.azure.region = e.target.value = regionId(e.target.value)), save()) }),
+      voiceList("azure-voice", "Azure 声音", s.azure.voice, AZURE_VOICES.map((v) => [v.id, v.label]), (e) => ((s.azure.voice = e.target.value), save())),
+    ),
+  };
+  const showReader = () => {
+    for (const [id, fields] of Object.entries(readers)) fields.hidden = s.reader !== id;
+  };
+  showReader();
   const backup = el("textarea", { id: "backup", rows: 4, placeholder: "导出的备份会出现在这里；要导入就把备份粘贴进来" });
   show(
     "设置",
@@ -422,13 +443,8 @@ function settingsScreen() {
     providerField("deepseek"),
     el("p", { class: "actions" }, test),
     el("h2", {}, "朗读"),
-    el("label", { for: "voice" }, "声音"),
-    el(
-      "select",
-      { id: "voice", onchange: (e) => ((s.voice = e.target.value), save()) },
-      el("option", { value: "" }, "系统默认"),
-      voices.map((v) => el("option", { value: v.voiceURI, selected: s.voice === v.voiceURI }, `${v.name}（${v.lang}）`)),
-    ),
+    voiceList("reader", "朗读方式", s.reader, [["system", "系统声音"], ["kokoro", "Kokoro（本机运行）"], ["azure", "Azure（云端）"]], (e) => ((s.reader = e.target.value), showReader(), save())),
+    Object.values(readers),
     el("label", { for: "rate" }, "语速"),
     el("input", { id: "rate", type: "range", min: "0.6", max: "1.2", step: "0.1", value: String(s.rate), onchange: (e) => ((s.rate = Number(e.target.value)), save()) }),
     el("p", { class: "actions" }, speakButton("This is how fast I will read to you.", "试听")),

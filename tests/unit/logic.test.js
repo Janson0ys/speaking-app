@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ModelError, parseJsonLoose } from "../../src/llm.js";
 import { gradeFor, isDue, review } from "../../src/schedule.js";
+import { bestVoice, chunks, regionId, ssmlFor } from "../../src/speech.js";
 import { addMaterial, dueExpressions, emptyState, exportBackup, importBackup, mergeMaterials, parseBackup, recordPractice } from "../../src/state.js";
 
 const NOW = new Date("2026-12-04T00:00:00Z");
@@ -43,10 +44,12 @@ test("only practised expressions appear in review, and only once they are due", 
   assert.deepEqual(dueExpressions(state, daysLater(30)).map((e) => e.phrase), ["lock in"]);
 });
 
-test("a backup carries the materials but never the API keys", () => {
+test("a backup carries the materials but never the keys or the sync token", () => {
   const state = emptyState();
   state.settings.claude.key = "sk-secret-claude";
   state.settings.deepseek.key = "sk-secret-deepseek";
+  state.settings.azure.key = "sk-secret-azure";
+  state.settings.sync.token = "sk-secret-token";
   addMaterial(state, { title: "My video", text: "x", expressions: [sample("lock in")] }, NOW);
   const backup = exportBackup(state);
   assert.ok(backup.includes("lock in"));
@@ -128,4 +131,47 @@ test("importing a backup of a material already here brings over its newer review
   assert.equal(merged.added, 0);
   assert.equal(merged.changed, true);
   assert.deepEqual(dueExpressions(restored, daysLater(30)).map((e) => e.phrase), ["give up"]);
+});
+
+// ---------- read-aloud ----------
+test("text sent to a cloud voice cannot break out of its markup", () => {
+  const ssml = ssmlFor(`Tom & Jerry said "<break/>" isn't it`, "en-US-AvaNeural", 0.9);
+  assert.equal(ssml.split("<").length, '<speak><voice><prosody></prosody></voice></speak>'.split("<").length);
+  assert.ok(ssml.includes('<voice name="en-US-AvaNeural"><prosody rate="0.9">Tom &#38; Jerry said &#34;&#60;break/&#62;&#34; isn&#39;t it</prosody>'));
+});
+
+test("a region is accepted as the Azure portal shows it", () => {
+  assert.equal(regionId("Australia East"), "australiaeast");
+  assert.equal(regionId(" eastus2 "), "eastus2");
+});
+
+test("a natural-sounding built-in voice is preferred, and an ordinary list keeps the browser's default", () => {
+  const voice = (name, lang, voiceURI = name) => ({ name, lang, voiceURI });
+  const ordinary = [voice("Microsoft David - English (United States)", "en-US"), voice("Samantha", "en-US", "com.apple.voice.compact.en-US.Samantha")];
+  assert.equal(bestVoice(ordinary), null);
+  const natural = voice("Microsoft Ava Online (Natural) - English (United States)", "en-US");
+  const naturalBritish = voice("Microsoft Sonia Online (Natural) - English (United Kingdom)", "en-GB");
+  const enhanced = voice("Ava", "en-US", "com.apple.voice.enhanced.en-US.Ava");
+  assert.equal(bestVoice([...ordinary, enhanced]), enhanced);
+  assert.equal(bestVoice([...ordinary, enhanced, naturalBritish, natural]), natural);
+});
+
+test("a long text is cut between sentences into pieces of a sentence or two, and nothing is lost", () => {
+  const first = "I was out of my depth when I first moved here.";
+  const second = "It took me a month to get the hang of the buses, the shops and the way people talk.";
+  const third = "Now I feel at home.";
+  assert.deepEqual(chunks(first), [first]);
+  assert.deepEqual(chunks(`${first} ${second} ${third}`), [first, `${second} ${third}`]);
+  // A full stop inside a number is not the end of a sentence, and a short opener stays with what follows.
+  assert.deepEqual(chunks('It costs 3.5 dollars. "Really?" she said.'), ['It costs 3.5 dollars. "Really?" she said.']);
+  assert.deepEqual(chunks("  "), []);
+});
+
+test("one sentence longer than the engine can read in one go is cut at its commas", () => {
+  const clause = "and then we walked along the river for a while, ";
+  const long = `We got up early, ${clause.repeat(8)}and went home.`;
+  const parts = chunks(long);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((part) => part.length <= 300));
+  assert.equal(parts.join(" "), long);
 });

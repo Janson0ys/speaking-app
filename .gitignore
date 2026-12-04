@@ -5,6 +5,8 @@ playwright-report/
 # built by `npm run build`
 site/app.js
 site/sw.js
+site/voice-worker.js
+site/ort/
 
 # rewritten by every test run
 screenshots/

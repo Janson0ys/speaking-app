@@ -44,6 +44,7 @@ a { color: inherit; }
 s { text-decoration-thickness: 1px; }
 
 .muted { color: var(--muted); font-size: 14px; }
+.note { margin-top: 8px; } /* explains the field just above it */
 .example, .question { overflow-wrap: anywhere; }
 .speakable { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .speakable button { flex: none; }
