@@ -12,10 +12,11 @@ const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers
 const LINE = "This is how fast I will read to you.";
 
 // Speaks the engine's messages (see src/voice-worker.js): a tenth of a second of silence for every
-// piece of text, after a model download that is reported once, part-way.
+// piece of text, after a model download that is reported once, part-way. Asked only to load, it says it has.
 const ENGINE = `
   let first = true;
   self.onmessage = ({ data }) => {
+    if (data.warm) return self.postMessage({ id: data.id });
     const reply = () => {
       const samples = new Float32Array(2400);
       self.postMessage({ id: data.id, samples, rate: 24000 }, [samples.buffer]);
@@ -27,6 +28,8 @@ const ENGINE = `
   };
 `;
 const ENGINE_WITHOUT_ITS_MODEL = `self.onmessage = ({ data }) => self.postMessage({ id: data.id, failed: "load" });`;
+// Loads when asked to, and never gets to the end of a line.
+const ENGINE_STUCK_ON_A_LINE = `self.onmessage = ({ data }) => data.warm && self.postMessage({ id: data.id });`;
 
 // Three sentences, too long to be made in one go.
 const FIRST = "I was out of my depth when I first moved here.";
@@ -44,6 +47,15 @@ const BACKUP = JSON.stringify({
     },
   ],
 });
+
+// The same material with twelve lines to read, each short enough to be made in one go.
+const TWELVE = Array.from({ length: 12 }, (_, i) => `Here is example number ${i + 1}.`);
+const BACKUP_WITH_TWELVE_LINES = (() => {
+  const backup = JSON.parse(BACKUP);
+  const [expression] = backup.materials[0].expressions;
+  backup.materials[0].expressions = TWELVE.map((example, i) => ({ ...expression, id: `e${i}`, phrase: `phrase ${i}`, example }));
+  return JSON.stringify(backup);
+})();
 
 // A tenth of a second of silence as a WAV file: something the browser can decode and play.
 function shortClip() {
@@ -88,9 +100,37 @@ async function listen(page) {
 const heard = (page) => page.evaluate(() => ({ spoken: window.spoken, played: window.played, asked: window.asked }));
 const clipsPlayed = (page) => page.evaluate(() => window.played.length);
 
+// Returns a count of how many times the page started the engine.
 async function standInForEngine(page, script) {
-  await page.route("**/voice-worker.js", (route) => route.fulfill({ contentType: "text/javascript", body: script }));
+  const engine = { starts: 0 };
+  await page.unroute("**/voice-worker.js");
+  await page.route("**/voice-worker.js", (route) => {
+    engine.starts += 1;
+    return route.fulfill({ contentType: "text/javascript", body: script });
+  });
+  return engine;
 }
+
+const asked = (page) => page.evaluate(() => window.asked);
+const remembered = (page, key) => page.evaluate((name) => localStorage.getItem(name), key);
+
+async function chooseKokoro(page) {
+  await page.goto(`${APP}/#/settings`);
+  await page.getByLabel("朗读方式").selectOption({ label: "Kokoro（本机运行）" });
+}
+
+async function bringInTheMaterial(page, backup = BACKUP) {
+  await page.locator("#backup").fill(backup);
+  await page.getByRole("button", { name: "导入" }).click();
+  await expect(page.getByRole("status")).toHaveText("已导入 1 份素材。");
+}
+
+async function openTheMaterial(page) {
+  await page.getByRole("link", { name: "素材", exact: true }).click();
+  await page.getByRole("link", { name: "搬家的故事" }).click();
+}
+
+const readTheExample = (page) => page.locator("p.speakable", { hasText: FIRST }).getByRole("button", { name: "朗读" }).click();
 
 async function standInForAzure(page, status = 200) {
   const sent = [];
@@ -178,6 +218,173 @@ test("when the voice model cannot be loaded that is explained, and nothing is pl
   await expect(page.getByRole("status")).toHaveText("声音模型没能载入，请连上网络后再试；一直不行就在“设置”里换一种朗读方式。");
   await expect(listenButton(page)).toBeEnabled();
   expect((await heard(page)).played).toEqual([]);
+});
+
+// ---------- Kokoro, working ahead of the taps ----------
+test("where Kokoro has run before, opening the app loads the voice and a screen's lines are made before anyone taps, so a tap plays at once", async ({ page }) => {
+  await listen(page);
+  await standInForEngine(page, ENGINE);
+  // First visit: choose Kokoro, hear it once, bring in a material.
+  await chooseKokoro(page);
+  await listenButton(page).click();
+  await expect.poll(() => clipsPlayed(page)).toBe(1);
+  await bringInTheMaterial(page);
+
+  // A later visit.
+  await page.reload();
+  await expect.poll(() => asked(page)).toEqual([{ id: 1, warm: true, quiet: true }]);
+  await openTheMaterial(page);
+  await expect.poll(() => asked(page).then((all) => all.slice(1).map((request) => [request.text, request.quiet]))).toEqual([
+    [FIRST, true],
+    [REST, true],
+  ]);
+  await page.waitForTimeout(800); // the stand-in engine takes 0.6 s over its first piece
+  expect(await clipsPlayed(page)).toBe(0); // made, not played
+
+  await readTheExample(page);
+  await expect.poll(() => clipsPlayed(page)).toBe(2);
+  await expect(page.getByRole("status")).toBeHidden();
+  expect(await asked(page)).toHaveLength(3); // nothing was made a second time
+
+  // The same goes for the screen the app opens on.
+  await page.reload();
+  await expect.poll(() => asked(page).then((all) => all.map((request) => request.text ?? "load the voice"))).toEqual(["load the voice", FIRST, REST]);
+});
+
+test("where Kokoro has never run, nothing is loaded or made until a tap", async ({ page }) => {
+  await listen(page);
+  const engine = await standInForEngine(page, ENGINE);
+  await chooseKokoro(page);
+  await bringInTheMaterial(page);
+  await page.reload();
+  await openTheMaterial(page);
+  await page.waitForTimeout(500);
+  expect([engine.starts, await asked(page)]).toEqual([0, []]);
+
+  await readTheExample(page);
+  await expect.poll(() => clipsPlayed(page)).toBe(2);
+  expect(engine.starts).toBe(1);
+});
+
+test("of a screen with many lines only the first eight are made ahead, and a line further down is made when it is tapped", async ({ page }) => {
+  await listen(page);
+  await standInForEngine(page, ENGINE);
+  await chooseKokoro(page);
+  await listenButton(page).click();
+  await expect.poll(() => clipsPlayed(page)).toBe(1);
+  await bringInTheMaterial(page, BACKUP_WITH_TWELVE_LINES);
+
+  await page.reload();
+  await openTheMaterial(page);
+  const madeAhead = () => asked(page).then((all) => all.slice(1).map((request) => request.text));
+  await expect.poll(madeAhead).toEqual(TWELVE.slice(0, 8));
+  await page.waitForTimeout(500);
+  expect(await madeAhead()).toEqual(TWELVE.slice(0, 8));
+
+  await page.locator("p.speakable", { hasText: TWELVE[11] }).getByRole("button", { name: "朗读" }).click();
+  await expect.poll(() => clipsPlayed(page)).toBe(1);
+  expect((await asked(page)).at(-1)).toEqual({ id: 10, text: TWELVE[11], voice: "af_heart", speed: 0.9 });
+});
+
+// A visit in which Kokoro has run before and the material's lines are being made ahead, without end.
+async function leaveLinesBeingMade(page) {
+  await standInForEngine(page, ENGINE);
+  await chooseKokoro(page);
+  await listenButton(page).click();
+  await expect.poll(() => clipsPlayed(page)).toBe(1);
+  await bringInTheMaterial(page);
+  await standInForEngine(page, ENGINE_STUCK_ON_A_LINE);
+  await page.reload();
+  await openTheMaterial(page);
+  await expect.poll(() => remembered(page, "kokoro-working")).toBe("1");
+}
+
+// The app goes out of view, or comes back, as when another app is opened over it.
+const outOfView = (page, away) =>
+  page.evaluate((hidden) => {
+    if (hidden) Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    else delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, away);
+
+test("a page that died while making lines ahead is left alone at the next start, and a tap puts that right", async ({ page, context }) => {
+  await listen(page);
+  await leaveLinesBeingMade(page);
+  await page.goto("chrome://crash").catch(() => {});
+
+  const next = await context.newPage();
+  await listen(next);
+  const engine = await standInForEngine(next, ENGINE);
+  await next.goto(`${APP}/#/`);
+  await openTheMaterial(next);
+  await next.waitForTimeout(500);
+  expect([engine.starts, await asked(next)]).toEqual([0, []]);
+  // Putting the app away and coming back does not lift that; only a tap that works does.
+  await outOfView(next, true);
+  await outOfView(next, false);
+  expect(await remembered(next, "kokoro-working")).toBe("1");
+
+  await readTheExample(next);
+  await expect.poll(() => clipsPlayed(next)).toBe(2);
+  expect(await remembered(next, "kokoro-working")).toBeNull();
+  await next.reload();
+  await expect.poll(() => asked(next).then((all) => all[0])).toEqual({ id: 1, warm: true, quiet: true });
+});
+
+test("work under way is noted only while the app is in view, so an app put away or closed is not taken for one that died", async ({ page }) => {
+  await listen(page);
+  await leaveLinesBeingMade(page);
+
+  await outOfView(page, true);
+  expect(await remembered(page, "kokoro-working")).toBeNull();
+  await outOfView(page, false);
+  expect(await remembered(page, "kokoro-working")).toBe("1");
+
+  // Closed in the ordinary way while the work is under way: the next start loads the voice as usual.
+  await page.reload();
+  await expect.poll(() => asked(page).then((all) => all[0])).toEqual({ id: 1, warm: true, quiet: true });
+});
+
+test("the downloaded voice model can be removed from the device, after which nothing is loaded until a tap", async ({ page }) => {
+  await listen(page);
+  await standInForEngine(page, ENGINE);
+  await chooseKokoro(page);
+  const remove = page.getByRole("button", { name: "删除声音模型" });
+  await remove.click();
+  await expect(page.getByRole("status")).toHaveText("这台设备上还没有下载声音模型。");
+
+  await listenButton(page).click();
+  await expect.poll(() => clipsPlayed(page)).toBe(1);
+  // What the real engine leaves on the device once it has run, next to a cache that is not its own.
+  await page.evaluate(async () => {
+    for (const name of ["transformers-cache", "kokoro-voices", "shell-test"]) await (await caches.open(name)).put("/kept", new Response("x"));
+  });
+  await remove.click();
+  await expect(page.getByRole("status")).toHaveText("声音模型已删除，下次用 Kokoro 朗读时会重新下载。");
+  expect(await page.evaluate(() => caches.keys())).toEqual(["shell-test"]);
+
+  await page.reload();
+  await page.waitForTimeout(500);
+  expect(await asked(page)).toEqual([]);
+  await listenButton(page).click();
+  await expect.poll(() => clipsPlayed(page)).toBe(1);
+});
+
+test("when the voice model is no longer on the device, opening the app says nothing and waits for a tap", async ({ page }) => {
+  await listen(page);
+  await standInForEngine(page, ENGINE);
+  await chooseKokoro(page);
+  await listenButton(page).click();
+  await expect.poll(() => clipsPlayed(page)).toBe(1);
+  expect(await remembered(page, "kokoro-ready")).toBe("1");
+
+  await standInForEngine(page, ENGINE_WITHOUT_ITS_MODEL);
+  await page.reload();
+  await expect.poll(() => remembered(page, "kokoro-ready")).toBeNull();
+  await expect(page.getByRole("status")).toBeHidden();
+  await page.reload();
+  await page.waitForTimeout(500);
+  expect(await asked(page)).toEqual([]);
 });
 
 // ---------- Azure ----------

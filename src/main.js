@@ -1,6 +1,6 @@
 import { ask } from "./llm.js";
 import { extractTask, feedbackTask, questionsTask } from "./prompts.js";
-import { englishVoices, regionId, speak } from "./speech.js";
+import { englishVoices, prepare, regionId, removeKokoro, speak, warmUp } from "./speech.js";
 import {
   AZURE_VOICES,
   KOKORO_VOICES,
@@ -22,6 +22,7 @@ let practice = null; // { targets: [expression], questions, question, answer, fe
 let syncing = null; // the sync run in flight, if any
 let syncAgain = false; // something changed while it was running
 let lastSync = { at: null, error: "" };
+let onScreen = []; // the lines of the screen being built that have a read-aloud button
 
 // ---------- small DOM helpers (all model text goes in as text nodes) ----------
 function el(tag, attrs = {}, ...children) {
@@ -41,6 +42,8 @@ function el(tag, attrs = {}, ...children) {
 
 function show(title, ...children) {
   view.replaceChildren(el("h1", {}, title), ...children.flat().filter(Boolean));
+  prepare(onScreen, state.settings);
+  onScreen = [];
   window.scrollTo(0, 0);
   const hash = location.hash || "#/";
   const tab = hash.startsWith("#/review") ? "#/review" : hash.startsWith("#/settings") ? "#/settings" : hash === "#/practice" ? "" : "#/";
@@ -62,6 +65,7 @@ function speakButton(text, label = "朗读") {
 
 // A line of English with its read-aloud button at the end of the row.
 function speakable(text, kind) {
+  onScreen.push(text);
   return el("p", { class: `speakable ${kind}` }, el("span", {}, text), speakButton(text));
 }
 
@@ -397,6 +401,18 @@ function settingsScreen() {
     },
     "立即同步",
   );
+  const removeModel = el(
+    "button",
+    {
+      class: "quiet",
+      type: "button",
+      onclick: () =>
+        withBusy(removeModel, "正在删除…", async () => {
+          notice((await removeKokoro()) ? "声音模型已删除，下次用 Kokoro 朗读时会重新下载。" : "这台设备上还没有下载声音模型。");
+        }),
+    },
+    "删除声音模型",
+  );
   // Each way of reading aloud has its own fields; only those of the chosen one are shown.
   const voiceList = (id, label, chosen, options, onchange) => [
     el("label", { for: id }, label),
@@ -411,8 +427,9 @@ function settingsScreen() {
     kokoro: el(
       "div",
       {},
-      el("p", { class: "muted note" }, "开源的 Kokoro 声音，在这台设备上运行，不用账号。第一次朗读要下载约 110 MB，请连 Wi-Fi；之后不联网也能读。"),
+      el("p", { class: "muted note" }, "开源的 Kokoro 声音，在这台设备上运行，不用账号。第一次朗读要下载约 100 MB，请连 Wi-Fi；之后不联网也能读。"),
       voiceList("kokoro-voice", "Kokoro 声音", s.kokoro.voice, KOKORO_VOICES.map((v) => [v.id, v.label]), (e) => ((s.kokoro.voice = e.target.value), save())),
+      el("p", { class: "actions" }, removeModel),
     ),
     azure: el(
       "div",
@@ -506,6 +523,7 @@ async function start() {
   window.addEventListener("hashchange", route);
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && syncNow());
   if ("speechSynthesis" in window) window.speechSynthesis.onvoiceschanged = () => location.hash === "#/settings" && settingsScreen();
+  warmUp(state.settings); // before the first screen, so that its lines are made ahead as well
   route();
   syncNow();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
