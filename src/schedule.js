@@ -1,7 +1,9 @@
 // Review scheduling for expressions, on top of ts-fsrs. Cards are stored as plain JSON.
 import { createEmptyCard, fsrs, Rating } from "ts-fsrs";
 
-const scheduler = fsrs({ enable_fuzz: false });
+// Without the library's same-day steps (back in 1 to 10 minutes): one round of practice already has
+// the learner say it again, so what was practised today comes back on a later day.
+const scheduler = fsrs({ enable_fuzz: false, enable_short_term: false });
 
 const toStored = (card) => ({
   ...card,
@@ -27,6 +29,10 @@ export function review(storedCard, grade, now = new Date()) {
   return toStored(scheduler.next(card, now, grade).card);
 }
 
+// Due means due today: a card comes up from the start of the day its time falls on.
 export function isDue(storedCard, now = new Date()) {
-  return Boolean(storedCard) && new Date(storedCard.due) <= now;
+  if (!storedCard) return false;
+  const tomorrow = new Date(now);
+  tomorrow.setHours(24, 0, 0, 0);
+  return new Date(storedCard.due) < tomorrow;
 }

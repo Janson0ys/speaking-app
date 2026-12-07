@@ -23,6 +23,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; } /* the rules below that set display must not bring a hidden field back */
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
@@ -55,6 +56,10 @@ s { text-decoration-thickness: 1px; }
 .list > li > a { display: block; font-weight: 600; text-decoration: none; }
 .list p { margin: 0 0 4px; }
 
+.folder { margin: 32px 0 12px; font-size: 14px; font-weight: 400; color: var(--muted); } /* the name over a folder's materials */
+.manage { margin: 0 0 20px; }
+.manage summary { padding: 8px 0; font-size: 14px; color: var(--muted); cursor: pointer; }
+
 .targets { margin: 0 0 20px; padding-left: 20px; }
 .pick { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
 .pick input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
@@ -72,6 +77,7 @@ input[type="text"], input[type="password"], textarea, select {
   font: inherit;
   display: block;
 }
+select + input { margin-top: 8px; } /* the name of a new folder, under the choice of folder */
 textarea { resize: vertical; }
 input[type="range"] { width: 100%; accent-color: var(--accent); }
 

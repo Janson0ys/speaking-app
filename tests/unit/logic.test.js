@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ModelError, parseJsonLoose } from "../../src/llm.js";
+import { createEmptyCard, fsrs, Rating } from "ts-fsrs";
 import { gradeFor, isDue, review } from "../../src/schedule.js";
 import { bestVoice, chunks, regionId, ssmlFor } from "../../src/speech.js";
-import { addMaterial, dueExpressions, emptyState, exportBackup, importBackup, mergeMaterials, parseBackup, recordPractice } from "../../src/state.js";
+import {
+  addMaterial,
+  dueExpressions,
+  emptyState,
+  exportBackup,
+  folderOf,
+  folders,
+  importBackup,
+  mergeMaterials,
+  moveMaterial,
+  parseBackup,
+  recordPractice,
+  removeMaterial,
+} from "../../src/state.js";
 
 const NOW = new Date("2026-12-04T00:00:00Z");
 const daysLater = (n) => new Date(NOW.getTime() + n * 86400000);
@@ -33,6 +47,38 @@ test("repeated correct use pushes the next review out by days", () => {
   assert.ok(new Date(card.due) >= daysLater(1));
   assert.equal(isDue(card, NOW), false);
   assert.equal(isDue(card, daysLater(30)), true);
+});
+
+// The learner's day runs on the device's clock, so these times are local ones in December 2026.
+const at = (day, hour) => new Date(2026, 11, day, hour);
+const HOW_IT_WENT = [
+  { used: false, correct: false },
+  { used: true, correct: false },
+  { used: true, correct: true },
+];
+
+test("what was practised today does not come back today, however it went", () => {
+  for (const result of HOW_IT_WENT) {
+    const card = review(null, gradeFor(result), at(4, 9));
+    assert.deepEqual([isDue(card, at(4, 9)), isDue(card, at(4, 10)), isDue(card, at(4, 23))], [false, false, false]);
+  }
+});
+
+test("an expression that was not used comes back the next day, one used wrongly a day later, one used well a day after that", () => {
+  const dueOnDay = HOW_IT_WENT.map((result) => {
+    const card = review(null, gradeFor(result), at(4, 21));
+    return [5, 6, 7, 8].find((day) => isDue(card, at(day, 7))); // looked at in the morning, after an evening's practice
+  });
+  assert.deepEqual(dueOnDay, [5, 6, 7]);
+});
+
+test("a card left by the earlier schedule, due again within minutes, moves on to days at its next review", () => {
+  const earlier = fsrs({ enable_fuzz: false }).next(createEmptyCard(at(4, 9)), at(4, 9), Rating.Good).card;
+  const stored = { ...earlier, due: earlier.due.toISOString(), last_review: earlier.last_review.toISOString() };
+  assert.ok(new Date(stored.due) < at(4, 10));
+  const card = review(stored, gradeFor({ used: true, correct: true }), at(4, 10));
+  assert.equal(isDue(card, at(4, 23)), false);
+  assert.ok(new Date(card.due) >= at(5, 10));
 });
 
 test("only practised expressions appear in review, and only once they are due", () => {
@@ -98,7 +144,7 @@ test("for an expression practised in both copies the more recent review is kept,
   const id = phone.materials[0].expressions[0].id;
   recordPractice(phone, [{ id, used: true, correct: true }], daysLater(1));
   recordPractice(computer, [{ id, used: false, correct: false }], daysLater(3));
-  const latest = copyOf(computer)[0].expressions[0].card;
+  const latest = copyOf(computer).materials[0].expressions[0].card;
 
   const intoPhone = mergeMaterials(phone, copyOf(computer));
   assert.deepEqual(phone.materials[0].expressions[0].card, latest);
@@ -106,7 +152,7 @@ test("for an expression practised in both copies the more recent review is kept,
 
   // The other way round: an older copy, where this expression was never practised, changes nothing here.
   const older = copyOf(phone);
-  older[0].expressions[0].card = null;
+  older.materials[0].expressions[0].card = null;
   const fromOlder = mergeMaterials(computer, older);
   assert.deepEqual(computer.materials[0].expressions[0].card, latest);
   assert.deepEqual([fromOlder.changed, fromOlder.ahead], [false, true]);
@@ -131,6 +177,54 @@ test("importing a backup of a material already here brings over its newer review
   assert.equal(merged.added, 0);
   assert.equal(merged.changed, true);
   assert.deepEqual(dueExpressions(restored, daysLater(30)).map((e) => e.phrase), ["give up"]);
+});
+
+// ---------- deleting and filing ----------
+test("a material deleted on one device is deleted on the other, and a copy that still holds it does not bring it back", () => {
+  const phone = deviceWithOneMaterial();
+  const computer = emptyState();
+  mergeMaterials(computer, copyOf(phone));
+  const takenBefore = exportBackup(computer);
+  removeMaterial(phone, phone.materials[0].id);
+
+  const intoComputer = mergeMaterials(computer, copyOf(phone));
+  assert.deepEqual([computer.materials.length, intoComputer.changed, intoComputer.ahead], [0, true, false]);
+  // The phone meets a copy that still holds it: it stays deleted here, and that copy has to be rewritten.
+  const intoPhone = importBackup(phone, takenBefore);
+  assert.deepEqual([phone.materials.length, intoPhone.added, intoPhone.changed, intoPhone.ahead], [0, 0, false, true]);
+  // Once both know, there is nothing left to send.
+  assert.deepEqual(mergeMaterials(phone, copyOf(computer)), { added: 0, changed: false, ahead: false });
+  assert.ok(!exportBackup(phone).includes("Shared"));
+});
+
+test("a backup made before folders and deleting existed is still read", () => {
+  const old = JSON.stringify({ app: "speaking-app", version: 1, materials: [{ id: "m1", title: "Old", text: "x", createdAt: NOW.toISOString(), expressions: [] }] });
+  const state = emptyState();
+  assert.equal(importBackup(state, old).added, 1);
+  assert.deepEqual([folderOf(state.materials[0]), folders(state), state.removed], ["", [], []]);
+});
+
+test("the folders are those that hold a material, and of two moves of one material the later wins on both devices", () => {
+  const phone = emptyState();
+  const filed = addMaterial(phone, { title: "A", text: "x", expressions: [sample("lock in")], folder: "YouTube" }, NOW);
+  const loose = addMaterial(phone, { title: "B", text: "x", expressions: [sample("give up")] }, NOW);
+  const computer = emptyState();
+  mergeMaterials(computer, copyOf(phone));
+  assert.deepEqual(folders(computer), ["YouTube"]);
+
+  moveMaterial(phone, filed.id, "播客", daysLater(1));
+  moveMaterial(computer, filed.id, "TED", daysLater(2));
+  const earlierMove = copyOf(phone);
+  const intoPhone = mergeMaterials(phone, copyOf(computer));
+  assert.deepEqual([folders(phone), intoPhone.changed, intoPhone.ahead], [["TED"], true, false]);
+  const intoComputer = mergeMaterials(computer, earlierMove);
+  assert.deepEqual([folders(computer), intoComputer.changed, intoComputer.ahead], [["TED"], false, true]);
+
+  // Chinese names come before Latin ones, and a folder goes when its last material leaves it.
+  moveMaterial(phone, loose.id, "播客", daysLater(3));
+  assert.deepEqual(folders(phone), ["播客", "TED"]);
+  moveMaterial(phone, filed.id, "", daysLater(3));
+  assert.deepEqual(folders(phone), ["播客"]);
 });
 
 // ---------- read-aloud ----------

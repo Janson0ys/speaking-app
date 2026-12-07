@@ -80,8 +80,8 @@ test("a material added on one device and practised on another ends up, with its 
   await computer.getByRole("button", { name: "完成这一题" }).click();
   await expect.poll(() => github.writes).toBe(2);
 
-  // Phone, two days later: it never practised, yet just opening the app brings the progress over.
-  await page.clock.setFixedTime(Date.now() + 2 * 86400000);
+  // Phone, three days later, when all three are due: it never practised, yet just opening the app brings the progress over.
+  await page.clock.setFixedTime(Date.now() + 3 * 86400000);
   await page.goto(`${APP}/#/`);
   await page.reload();
   await expect(page.getByText("今天有 3 个表达要复习")).toBeVisible();
@@ -147,4 +147,48 @@ test("a data.json that is not ours is left untouched", async ({ page }) => {
   await expect(page.getByRole("status")).toHaveText("仓库里的 data.json 不是本软件的数据，没有改动它。");
   expect(github.file.text).toBe("someone else's notes");
   expect(github.writes).toBe(0);
+});
+
+test("a material deleted on one device goes from the shared file and from the other device, and one filed in a folder is filed there too", async ({ page, browser }) => {
+  const github = fakeGitHub();
+  const both = JSON.parse(FROM_THE_OTHER_DEVICE);
+  both.materials.push({ ...both.materials[0], id: "doomed", title: "要删掉的素材", expressions: [{ ...both.materials[0].expressions[0], id: "doomed-expression" }] });
+  github.put(JSON.stringify(both));
+  await github.attach(page.context());
+  await connect(page);
+  await expect(page.getByRole("status")).toHaveText("同步完成。");
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  await github.attach(context);
+  const computer = await context.newPage();
+  await connect(computer);
+  await expect(computer.getByRole("status")).toHaveText("同步完成。");
+  expect(github.writes).toBe(0);
+
+  // Phone: file one material, delete the other.
+  const manage = async (title) => {
+    await page.getByRole("link", { name: "素材", exact: true }).click();
+    await page.getByRole("link", { name: title }).click();
+    await page.locator("summary", { hasText: "管理" }).click();
+  };
+  await manage("电脑上加的素材");
+  await page.getByLabel("文件夹", { exact: true }).selectOption({ label: "新建文件夹…" });
+  await page.getByLabel("新文件夹的名字").fill("YouTube");
+  await page.getByLabel("新文件夹的名字").press("Enter");
+  await expect.poll(() => github.writes).toBe(1);
+  await manage("要删掉的素材");
+  await page.getByRole("button", { name: "删除这份素材" }).click();
+  await page.getByRole("button", { name: "再点一次确认删除" }).click();
+  await expect.poll(() => github.writes).toBe(2);
+  const saved = JSON.parse(github.file.text);
+  expect(saved.materials.map((m) => [m.title, m.folder])).toEqual([["电脑上加的素材", "YouTube"]]);
+  expect(saved.removed).toEqual(["doomed"]);
+
+  // Computer: just opening the app brings both changes over, and it has nothing to save.
+  await computer.goto(`${APP}/#/`);
+  await computer.reload();
+  await expect(computer.getByRole("heading", { name: "YouTube" })).toBeVisible();
+  await expect(computer.getByRole("link", { name: "电脑上加的素材" })).toBeVisible();
+  await expect(computer.getByRole("link", { name: "要删掉的素材" })).toHaveCount(0);
+  expect(github.writes).toBe(2);
+  await context.close();
 });

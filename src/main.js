@@ -9,13 +9,18 @@ import {
   dueExpressions,
   exportBackup,
   findExpression,
+  folderOf,
+  folders,
   importBackup,
+  moveMaterial,
   recordPractice,
+  removeMaterial,
 } from "./state.js";
 import { loadState, saveState } from "./store.js";
 import { SyncError, syncMaterials } from "./sync.js";
 
 const MAX_TARGETS = 10;
+const NEW_FOLDER = " new"; // the value of the "new folder" choice; no folder has it, as names are trimmed
 const view = document.getElementById("view");
 let state;
 let practice = null; // { targets: [expression], questions, question, answer, feedback }
@@ -138,32 +143,74 @@ function syncNow() {
 }
 
 // ---------- screens ----------
+// The choice of a folder for a material: none, one in use, or a new one named on the spot.
+function folderField(chosen, onChoose) {
+  const option = (value, label = value) => el("option", { value, selected: value === chosen }, label);
+  const name = el("input", {
+    type: "text",
+    "aria-label": "新文件夹的名字",
+    placeholder: "新文件夹的名字，比如 YouTube",
+    autocomplete: "off",
+    hidden: true,
+    onchange: () => {
+      const folder = name.value.trim();
+      if (!folder) return;
+      if (![...select.options].some((o) => o.value === folder)) select.insertBefore(option(folder), select.lastChild);
+      select.value = folder;
+      name.hidden = true;
+      name.value = "";
+      onChoose(folder);
+    },
+  });
+  const select = el(
+    "select",
+    {
+      id: "folder",
+      onchange: () => {
+        name.hidden = select.value !== NEW_FOLDER;
+        if (name.hidden) onChoose(select.value);
+        else name.focus();
+      },
+    },
+    option("", "不放进文件夹"),
+    folders(state).map((folder) => option(folder)),
+    option(NEW_FOLDER, "新建文件夹…"),
+  );
+  return [el("label", { for: "folder" }, "文件夹"), select, name];
+}
+
 function materialsScreen() {
   const due = dueExpressions(state).length;
+  const listOf = (folder) =>
+    el(
+      "ul",
+      { class: "list" },
+      state.materials
+        .filter((m) => folderOf(m) === folder)
+        .map((m) =>
+          el(
+            "li",
+            {},
+            el("a", { href: `#/m/${m.id}` }, m.title),
+            el("span", { class: "muted" }, `${m.expressions.length} 个表达 · ${new Date(m.createdAt).toLocaleDateString("zh-CN")}`),
+          ),
+        ),
+    );
   show(
     "素材",
     due > 0 && el("p", {}, el("a", { href: "#/review" }, `今天有 ${due} 个表达要复习`)),
     lastSync.error && el("p", { class: "muted" }, `同步没成功：${lastSync.error}`),
     el("p", {}, el("a", { class: "button primary", href: "#/new" }, "添加素材")),
     state.materials.length === 0 && el("p", { class: "muted" }, "还没有素材。粘贴一段你想看的英文视频字幕开始。"),
-    el(
-      "ul",
-      { class: "list" },
-      state.materials.map((m) =>
-        el(
-          "li",
-          {},
-          el("a", { href: `#/m/${m.id}` }, m.title),
-          el("span", { class: "muted" }, `${m.expressions.length} 个表达 · ${new Date(m.createdAt).toLocaleDateString("zh-CN")}`),
-        ),
-      ),
-    ),
+    listOf(""),
+    folders(state).flatMap((folder) => [el("h2", { class: "folder" }, folder), listOf(folder)]),
   );
 }
 
 function newMaterialScreen() {
   const title = el("input", { id: "title", type: "text", placeholder: "比如视频标题", autocomplete: "off" });
   const text = el("textarea", { id: "transcript", rows: 10, placeholder: "把字幕文本粘贴到这里" });
+  let folder = "";
   const submit = el(
     "button",
     {
@@ -177,7 +224,7 @@ function newMaterialScreen() {
           if (!Array.isArray(result.expressions) || result.expressions.length === 0) {
             throw new Error("没有提取到表达，请换一段素材再试。");
           }
-          const material = addMaterial(state, { title: title.value, text: transcript, expressions: result.expressions });
+          const material = addMaterial(state, { title: title.value, text: transcript, expressions: result.expressions, folder });
           await saveState(state);
           syncNow();
           go(`#/m/${material.id}`);
@@ -189,6 +236,7 @@ function newMaterialScreen() {
     "添加素材",
     el("label", { for: "title" }, "标题"),
     title,
+    folderField("", (chosen) => (folder = chosen)),
     el("label", { for: "transcript" }, "字幕"),
     text,
     el("p", { class: "actions" }, submit),
@@ -230,6 +278,42 @@ function pickList(expressions, preselected) {
   ];
 }
 
+// Filing a material in a folder and deleting it, folded away until asked for.
+function manageBlock(material) {
+  let sure = false;
+  const remove = el(
+    "button",
+    {
+      class: "quiet",
+      type: "button",
+      onclick: async () => {
+        if (!sure) {
+          sure = true;
+          remove.textContent = "再点一次确认删除，删除后不能恢复";
+          return;
+        }
+        removeMaterial(state, material.id);
+        await saveState(state);
+        syncNow();
+        go("#/");
+      },
+    },
+    "删除这份素材",
+  );
+  return el(
+    "details",
+    { class: "manage" },
+    el("summary", {}, "管理"),
+    folderField(folderOf(material), async (folder) => {
+      moveMaterial(state, material.id, folder);
+      await saveState(state);
+      syncNow();
+      notice(folder ? `已放进“${folder}”。` : "已移出文件夹。");
+    }),
+    el("p", { class: "actions" }, remove),
+  );
+}
+
 function materialScreen(id) {
   const material = state.materials.find((m) => m.id === id);
   if (!material) return go("#/");
@@ -238,6 +322,7 @@ function materialScreen(id) {
   show(
     material.title,
     el("p", { class: "muted" }, "先把下面的表达读懂，再去看视频。看完回来挑 3 个开口练。"),
+    manageBlock(material),
     pickList(material.expressions, preselected),
   );
 }

@@ -43,21 +43,42 @@ export function emptyState() {
       sync: { repo: "", token: "" },
     },
     materials: [],
+    removed: [], // ids of materials the user deleted, kept so that no other copy brings them back
   };
 }
 
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
-export function addMaterial(state, { title, text, expressions }, now = new Date()) {
+export function addMaterial(state, { title, text, expressions, folder = "" }, now = new Date()) {
   const material = {
     id: newId(),
     title: title.trim() || "未命名素材",
+    folder,
     text,
     createdAt: now.toISOString(),
     expressions: expressions.map((e) => ({ ...e, id: newId(), card: null })),
   };
   state.materials.unshift(material);
   return material;
+}
+
+// The folder a material is filed in, "" for none (as for all materials saved before folders existed).
+export const folderOf = (material) => material.folder ?? "";
+
+// The folders in use, in alphabetical order. A folder exists for as long as a material is filed in it.
+export function folders(state) {
+  return [...new Set(state.materials.map(folderOf))].filter(Boolean).sort((a, b) => a.localeCompare(b, "zh-CN"));
+}
+
+export function moveMaterial(state, id, folder, now = new Date()) {
+  const material = state.materials.find((m) => m.id === id);
+  material.folder = folder;
+  material.filedAt = now.toISOString(); // two copies that disagree settle on the later move
+}
+
+export function removeMaterial(state, id) {
+  state.materials = state.materials.filter((m) => m.id !== id);
+  state.removed.push(id);
 }
 
 export function allExpressions(state) {
@@ -84,10 +105,11 @@ export function recordPractice(state, results, now = new Date()) {
   }
 }
 
-// A backup holds the materials and review progress, and never the API keys or the sync token:
-// it may be pasted anywhere, and it is also what the sync file in the user's repository contains.
+// A backup holds the materials, their review progress and the list of deleted ones, and never the
+// API keys or the sync token: it may be pasted anywhere, and it is also what the sync file in the
+// user's repository contains.
 export function exportBackup(state) {
-  return JSON.stringify({ app: "speaking-app", version: state.version, materials: state.materials }, null, 2);
+  return JSON.stringify({ app: "speaking-app", version: state.version, materials: state.materials, removed: state.removed }, null, 2);
 }
 
 export function parseBackup(json) {
@@ -100,17 +122,31 @@ export function parseBackup(json) {
   if (data?.app !== "speaking-app" || !Array.isArray(data.materials)) {
     throw new Error("这不是本软件导出的备份。");
   }
-  return data.materials.filter((m) => m && m.id && Array.isArray(m.expressions));
+  return {
+    materials: data.materials.filter((m) => m && m.id && Array.isArray(m.expressions)),
+    removed: Array.isArray(data.removed) ? data.removed.filter((id) => typeof id === "string") : [], // absent in older backups
+  };
 }
 
 const reviewedAt = (card) => (card ? new Date(card.last_review ?? 0).getTime() : -1);
 
-// Folds another copy of the materials (a backup, or what another device saved) into this one.
-// Nothing is dropped: materials are combined, and for an expression practised in both copies
-// the more recent review wins. `ahead` says this copy holds something the other one lacks,
-// which is the only case where the other copy needs to be written back.
-export function mergeMaterials(state, theirs) {
+const filedAt = (material) => material.filedAt ?? "";
+
+// Folds another copy of the data (a backup, or what another device saved) into this one.
+// Materials are combined; for an expression practised in both copies the more recent review wins,
+// and for a material filed differently in the two, the more recent move. A material deleted in
+// either copy is deleted in both, for good. `ahead` says this copy holds something the other one
+// lacks, which is the only case where the other copy needs to be written back.
+export function mergeMaterials(state, { materials, removed }) {
   const result = { added: 0, changed: false, ahead: false };
+  if (state.removed.some((id) => !removed.includes(id))) result.ahead = true;
+  if (removed.some((id) => !state.removed.includes(id))) result.changed = true;
+  const gone = new Set([...state.removed, ...removed]);
+  state.removed = [...gone];
+  state.materials = state.materials.filter((m) => !gone.has(m.id));
+  const theirs = materials.filter((m) => !gone.has(m.id));
+  if (theirs.length < materials.length) result.ahead = true; // their copy still holds what was deleted here
+
   const mine = new Map(state.materials.map((m) => [m.id, m]));
   for (const other of theirs) {
     const material = mine.get(other.id);
@@ -118,6 +154,13 @@ export function mergeMaterials(state, theirs) {
       state.materials.push(other);
       result.added += 1;
       continue;
+    }
+    if (filedAt(other) > filedAt(material)) {
+      material.folder = other.folder;
+      material.filedAt = other.filedAt;
+      result.changed = true;
+    } else if (filedAt(other) < filedAt(material)) {
+      result.ahead = true;
     }
     const expressions = new Map(material.expressions.map((e) => [e.id, e]));
     for (const theirExpression of other.expressions) {

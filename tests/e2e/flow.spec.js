@@ -29,7 +29,13 @@ test("add a material, practise three expressions, get feedback, and see them com
   await page.getByRole("link", { name: "素材" }).click();
   await page.getByRole("link", { name: "添加素材" }).click();
   await page.getByLabel("标题").fill("学做饭的故事");
+  // The field for a new folder's name shows only while a new folder is being named.
+  await expect(page.getByLabel("新文件夹的名字")).toBeHidden();
+  await page.getByLabel("文件夹", { exact: true }).selectOption({ label: "新建文件夹…" });
+  await page.getByLabel("新文件夹的名字").fill("YouTube");
   await page.getByLabel("字幕").fill(TRANSCRIPT);
+  await expect(page.getByLabel("文件夹", { exact: true })).toHaveValue("YouTube");
+  await expect(page.getByLabel("新文件夹的名字")).toBeHidden();
   await shot(page, "03-new-material");
   await page.getByRole("button", { name: "提取表达" }).click();
 
@@ -72,16 +78,29 @@ test("add a material, practise three expressions, get feedback, and see them com
   await page.getByRole("button", { name: "完成这一题" }).click();
   await expect(page.getByText("今天没有到期的表达")).toBeVisible();
 
-  // The next day: the three practised expressions are due, the fourth was never practised.
-  await page.clock.setFixedTime(new Date("2026-12-05T09:00:00+11:00"));
+  // Later the same day nothing has come back, half an hour on or late at night.
+  for (const later of ["2026-12-04T09:30:00+11:00", "2026-12-04T23:30:00+11:00"]) {
+    await page.clock.setFixedTime(new Date(later));
+    await page.reload();
+    await expect(page.getByText("今天没有到期的表达")).toBeVisible();
+  }
+
+  // The next morning the one that was not used is back; the others follow on the days after.
+  await page.clock.setFixedTime(new Date("2026-12-05T07:00:00+11:00"));
   await page.reload();
-  await page.getByRole("link", { name: "复习" }).click();
+  await expect(page.getByText("1 个表达到期了")).toBeVisible();
+  await expect(page.getByText("second nature", { exact: true })).toBeVisible();
+
+  // Three days on all three practised expressions are due; the fourth was never practised.
+  await page.clock.setFixedTime(new Date("2026-12-07T09:00:00+11:00"));
+  await page.reload();
   await expect(page.getByText("3 个表达到期了")).toBeVisible();
   await expect(page.getByText("stick with", { exact: true })).toHaveCount(0);
   await shot(page, "07-review-due");
 
-  await page.getByRole("link", { name: "素材" }).click();
+  await page.getByRole("link", { name: "素材", exact: true }).click();
   await expect(page.getByText("今天有 3 个表达要复习")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "YouTube" })).toBeVisible(); // the folder chosen when it was added
   await shot(page, "08-materials");
   await expect(page.getByText("4 个表达 · 2026/12/4")).toBeVisible();
   expect(errors).toEqual([]);
@@ -152,4 +171,79 @@ test("a backup exported on one phone restores the materials on another, without 
   await other.getByRole("link", { name: "学做饭的故事" }).click();
   await expect(other.getByText("second nature", { exact: true })).toBeVisible();
   await expect(other.getByLabel("Claude 密钥")).toHaveCount(0);
+});
+
+// Three materials as a backup or another device hands them over: one loose, two filed.
+const handedOver = (id, title, folder) => ({
+  id,
+  title,
+  ...(folder && { folder }),
+  text: "A transcript.",
+  createdAt: "2026-12-01T00:00:00.000Z",
+  expressions: [{ id: `${id}-e`, phrase: "lock in", meaning_zh: "全神贯注", usage_zh: "说专心做一件事。", example: "I was locked in all morning.", everyday: true, card: null }],
+});
+const THREE_MATERIALS = JSON.stringify({
+  app: "speaking-app",
+  version: 1,
+  materials: [handedOver("m1", "test"), handedOver("m2", "学做饭的故事", "YouTube"), handedOver("m3", "怎样开口说", "TED")],
+});
+
+test("materials are listed under their folders, and one can be moved to a new folder or deleted for good", async ({ page }) => {
+  const errors = watchConsole(page);
+  const home = () => page.getByRole("link", { name: "素材", exact: true }).click();
+  const manage = async (title) => {
+    await page.getByRole("link", { name: title }).click();
+    await page.locator("summary", { hasText: "管理" }).click();
+  };
+  const bringIn = async () => {
+    await page.getByRole("link", { name: "设置" }).click();
+    await page.locator("#backup").fill(THREE_MATERIALS);
+    await page.getByRole("button", { name: "导入" }).click();
+  };
+  await page.goto("/");
+  await bringIn();
+  await expect(page.getByRole("status")).toHaveText("已导入 3 份素材。");
+
+  // Loose materials come first, then each folder with its own.
+  await home();
+  await expect(page.locator("main")).toHaveText(/test.*TED.*怎样开口说.*YouTube.*学做饭的故事/s);
+  await shot(page, "16-folders");
+
+  await manage("test");
+  await expect(page.getByLabel("文件夹", { exact: true })).toHaveValue("");
+  await page.getByLabel("文件夹", { exact: true }).selectOption({ label: "新建文件夹…" });
+  await page.getByLabel("新文件夹的名字").fill("播客");
+  await page.getByLabel("新文件夹的名字").press("Enter");
+  await expect(page.getByRole("status")).toHaveText("已放进“播客”。");
+  await expect(page.getByLabel("文件夹", { exact: true })).toHaveValue("播客");
+  await expect(page.getByLabel("新文件夹的名字")).toBeHidden();
+  await shot(page, "17-manage");
+  await home();
+  await expect(page.locator("main")).toHaveText(/播客.*test.*TED.*怎样开口说.*YouTube.*学做饭的故事/s);
+
+  // Out of the folder again: the folder, now empty, is gone from the list and from the choices.
+  await manage("test");
+  await page.getByLabel("文件夹", { exact: true }).selectOption({ label: "不放进文件夹" });
+  await expect(page.getByRole("status")).toHaveText("已移出文件夹。");
+  await home();
+  await expect(page.getByRole("heading", { name: "播客" })).toHaveCount(0);
+
+  // Deleting takes two taps, and what is deleted stays gone after a restart.
+  await manage("test");
+  await expect(page.getByLabel("文件夹", { exact: true }).locator("option")).toHaveText(["不放进文件夹", "TED", "YouTube", "新建文件夹…"]);
+  await page.getByRole("button", { name: "删除这份素材" }).click();
+  await expect(page.getByRole("heading", { name: "test" })).toBeVisible();
+  await page.getByRole("button", { name: "再点一次确认删除，删除后不能恢复" }).click();
+  await expect(page.getByRole("heading", { name: "素材" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "test" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("link", { name: "学做饭的故事" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "test" })).toHaveCount(0);
+
+  // A backup taken before the deletion does not bring it back.
+  await bringIn();
+  await expect(page.getByRole("status")).toHaveText("备份里没有新的内容。");
+  await home();
+  await expect(page.getByRole("link", { name: "test" })).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
