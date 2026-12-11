@@ -8,6 +8,7 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:4173",
     channel: "chrome",
+    launchOptions: { args: ["--use-fake-device-for-media-stream"] }, // a microphone that beeps, for the recording tests
     locale: "zh-CN",
     timezoneId: "Australia/Sydney",
   },

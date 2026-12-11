@@ -97,6 +97,8 @@ button, .button {
 button.primary, .button.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 button.quiet { min-height: 32px; padding: 4px 10px; font-size: 14px; }
 button.choice { width: 100%; text-align: left; }
+.record { min-width: 7em; font-variant-numeric: tabular-nums; } /* as wide as its longest label, so the button beside it stays put */
+.record.on { background: var(--accent); color: var(--on-accent); } /* a recording is under way */
 button:disabled { opacity: 0.5; cursor: default; }
 .actions { display: flex; gap: 8px; margin-top: 12px; }
 .sticky { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); margin-top: 24px; }

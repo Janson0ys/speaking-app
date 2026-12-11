@@ -1,3 +1,4 @@
+import { getReady, listenReady, record, removeWhisper, stopListening, transcribe } from "./listen.js";
 import { ask } from "./llm.js";
 import { extractTask, feedbackTask, questionsTask } from "./prompts.js";
 import { englishVoices, prepare, regionId, removeKokoro, speak, warmUp } from "./speech.js";
@@ -342,6 +343,65 @@ function startPractice(ids) {
   go("#/practice");
 }
 
+// The button that takes down a spoken answer. The first tap ever fetches the model that does the
+// listening. After that a tap starts a recording, and the next one ends it and adds what was said
+// to the answer; nothing can be submitted in between. firstTime is the note about that first tap.
+function recordButton(answer, submit, firstTime) {
+  let recording = null;
+  const button = el("button", { class: "record", type: "button", onclick: () => attempt(recording ? finish : begin) }, "录音");
+  const showClock = (seconds) => (button.textContent = `停止 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+  // The button at rest, or waiting with the reason written on it.
+  const set = (label, waiting) => {
+    button.textContent = label;
+    button.classList.remove("on");
+    button.disabled = submit.disabled = waiting;
+  };
+
+  async function attempt(step) {
+    notice("");
+    try {
+      await step();
+    } catch (error) {
+      recording = null;
+      if (!button.isConnected) return; // the user has left this screen
+      set("录音", false);
+      notice(error.message);
+    }
+  }
+
+  async function begin() {
+    set("正在准备…", true);
+    if (!listenReady()) {
+      await getReady(notice);
+      if (!button.isConnected) return;
+      if (firstTime) firstTime.remove();
+      set("录音", false);
+      return notice("识别模型已下载。点“录音”开始说。");
+    }
+    const started = await record({ onTick: showClock, onLimit: () => attempt(() => finish("录音满 2 分钟，已自动停止。")) });
+    if (!button.isConnected) return started.cancel();
+    recording = started;
+    button.disabled = false;
+    button.classList.add("on");
+    showClock(0);
+  }
+
+  async function finish(why = "") {
+    const done = recording;
+    if (!done) return;
+    recording = null;
+    set("正在识别…", true);
+    const said = await transcribe(await done.stop(), notice);
+    if (!button.isConnected) return;
+    answer.value = [answer.value.trim(), said].filter(Boolean).join(" ");
+    practice.answer = answer.value;
+    set("录音", false);
+    notice(why);
+  }
+
+  return button;
+}
+
 function practiceScreen() {
   if (!practice) return go("#/");
   const phrases = practice.targets.map((t) => t.phrase);
@@ -378,7 +438,7 @@ function practiceScreen() {
     );
   }
 
-  const answer = el("textarea", { id: "answer", rows: 7, placeholder: "点这里，再点键盘上的麦克风用英语回答" }, practice.answer);
+  const answer = el("textarea", { id: "answer", rows: 7, placeholder: "点“录音”用英语回答，也可以直接打字" }, practice.answer);
   const submit = el(
     "button",
     {
@@ -394,13 +454,15 @@ function practiceScreen() {
     },
     practice.feedback ? "重新提交" : "提交回答",
   );
+  const firstTime = !listenReady() && el("p", { class: "muted note" }, "第一次点“录音”要先下载约 80 MB 的识别模型，请连 Wi-Fi。之后录音在这台设备上识别，不联网也能用。");
   show(
     "练习",
     targetList,
     speakable(practice.question, "question"),
     el("label", { for: "answer" }, "你的回答"),
     answer,
-    el("p", { class: "actions" }, submit),
+    firstTime,
+    el("p", { class: "actions" }, recordButton(answer, submit, firstTime), submit),
     practice.feedback && feedbackBlock(practice.feedback),
   );
 }
@@ -498,6 +560,18 @@ function settingsScreen() {
     },
     "删除声音模型",
   );
+  const removeListening = el(
+    "button",
+    {
+      class: "quiet",
+      type: "button",
+      onclick: () =>
+        withBusy(removeListening, "正在删除…", async () => {
+          notice((await removeWhisper()) ? "识别模型已删除，下次录音前会重新下载。" : "这台设备上还没有下载识别模型。");
+        }),
+    },
+    "删除识别模型",
+  );
   // Each way of reading aloud has its own fields; only those of the chosen one are shown.
   const voiceList = (id, label, chosen, options, onchange) => [
     el("label", { for: id }, label),
@@ -550,6 +624,9 @@ function settingsScreen() {
     el("label", { for: "rate" }, "语速"),
     el("input", { id: "rate", type: "range", min: "0.6", max: "1.2", step: "0.1", value: String(s.rate), onchange: (e) => ((s.rate = Number(e.target.value)), save()) }),
     el("p", { class: "actions" }, speakButton("This is how fast I will read to you.", "试听")),
+    el("h2", {}, "录音"),
+    el("p", { class: "muted" }, "练习时的录音由开源的 Whisper 模型在这台设备上转成文字，不用账号，录音不会传到别处。模型约 80 MB，第一次录音前下载。"),
+    el("p", { class: "actions" }, removeListening),
     el("h2", {}, "同步"),
     el("p", { class: "muted" }, "素材和复习进度存进你 GitHub 上的一个私有仓库，几台设备共用。密钥不会同步。"),
     el("label", { for: "sync-repo" }, "仓库"),
@@ -590,6 +667,7 @@ function settingsScreen() {
 // ---------- routing ----------
 function route() {
   notice("");
+  stopListening(); // a recording does not outlive its screen
   const hash = location.hash || "#/";
   if (hash.startsWith("#/m/")) return materialScreen(hash.slice(4));
   if (hash === "#/new") return newMaterialScreen();

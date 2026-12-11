@@ -6,6 +6,8 @@ playwright-report/
 site/app.js
 site/sw.js
 site/voice-worker.js
+site/listen-worker.js
+site/record-worklet.js
 site/ort/
 
 # rewritten by every test run

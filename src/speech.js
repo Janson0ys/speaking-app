@@ -1,5 +1,7 @@
 // Reads English text aloud in the way chosen in the settings: the browser's built-in voice, the
 // Kokoro model running on this device (src/voice-worker.js), or one of Azure's neural voices.
+import { remember, remembered } from "./remember.js";
+
 export class SpeechError extends Error {}
 
 const AZURE_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
@@ -22,22 +24,6 @@ let ahead = false; // Kokoro may work in the background this session
 let upcoming = []; // text still to be made ahead of a tap
 let makingAhead = false;
 let background = 0; // pieces of work nobody asked for that are under way
-
-const remembered = (key) => {
-  try {
-    return localStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-};
-const remember = (key, on) => {
-  try {
-    if (on) localStorage.setItem(key, "1");
-    else localStorage.removeItem(key);
-  } catch {
-    // without storage every visit simply starts as a first one
-  }
-};
 
 // Notes on the device that work nobody asked for is under way while the app is in view. A note
 // still there at the next start means the page died in the middle of that work, and the app then

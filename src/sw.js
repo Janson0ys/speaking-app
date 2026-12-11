@@ -1,7 +1,7 @@
 // Keeps the app shell on the device so it opens without the hosting site.
 // Model requests go to other origins and are never touched here.
 const CACHE = "shell-__BUILD__";
-// The voice engine's runtime (about 20 MB) is kept apart so an app update does not fetch it again.
+// The runtime shared by the voice and listening engines (about 20 MB) is kept apart so an app update does not fetch it again.
 const ENGINE = "engine-__ENGINE__";
 const FILES = [
   "./",
@@ -9,6 +9,8 @@ const FILES = [
   "./styles.css",
   "./app.js",
   "./voice-worker.js",
+  "./listen-worker.js",
+  "./record-worklet.js",
   "./manifest.webmanifest",
   "./icons/icon-180.png",
   "./icons/icon-192.png",

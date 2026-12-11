@@ -355,13 +355,13 @@ test("the downloaded voice model can be removed from the device, after which not
 
   await listenButton(page).click();
   await expect.poll(() => clipsPlayed(page)).toBe(1);
-  // What the real engine leaves on the device once it has run, next to a cache that is not its own.
+  // What the real engine leaves on the device once it has run, next to caches that are not its own.
   await page.evaluate(async () => {
-    for (const name of ["transformers-cache", "kokoro-voices", "shell-test"]) await (await caches.open(name)).put("/kept", new Response("x"));
+    for (const name of ["transformers-cache", "kokoro-voices", "shell-test", "whisper-model"]) await (await caches.open(name)).put("/kept", new Response("x"));
   });
   await remove.click();
   await expect(page.getByRole("status")).toHaveText("声音模型已删除，下次用 Kokoro 朗读时会重新下载。");
-  expect(await page.evaluate(() => caches.keys())).toEqual(["shell-test"]);
+  expect(await page.evaluate(() => caches.keys())).toEqual(["shell-test", "whisper-model"]);
 
   await page.reload();
   await page.waitForTimeout(500);

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { ModelError, parseJsonLoose } from "../../src/llm.js";
 import { createEmptyCard, fsrs, Rating } from "ts-fsrs";
 import { gradeFor, isDue, review } from "../../src/schedule.js";
+import { audible, resample, stretches, tidy } from "../../src/audio.js";
 import { bestVoice, chunks, regionId, ssmlFor } from "../../src/speech.js";
 import {
   addMaterial,
@@ -268,4 +269,84 @@ test("one sentence longer than the engine can read in one go is cut at its comma
   assert.ok(parts.length > 1);
   assert.ok(parts.every((part) => part.length <= 300));
   assert.equal(parts.join(" "), long);
+});
+
+// ---------- a recording on its way to the model ----------
+const tone = (pitch, rate, seconds = 1) => Float32Array.from({ length: rate * seconds }, (_, i) => Math.sin((2 * Math.PI * pitch * i) / rate));
+const level = (samples) => Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+const crossings = (samples) => samples.reduce((count, sample, i) => count + (i > 0 && sample >= 0 !== samples[i - 1] >= 0), 0);
+
+test("a recording brought down to the model's rate lasts as long and keeps the pitches of speech as loud as they were", () => {
+  for (const [pitch, from] of [[200, 44100], [1000, 44100], [4000, 44100], [1000, 48000]]) {
+    const lower = resample(tone(pitch, from), from);
+    assert.equal(lower.length, 16000, `${pitch} Hz from ${from}`);
+    assert.ok(Math.abs(level(lower) - Math.SQRT1_2) < 0.02, `${pitch} Hz from ${from} came out at level ${level(lower)}`);
+    assert.ok(Math.abs(crossings(lower) - 2 * pitch) <= 2, `${pitch} Hz from ${from} came out at another pitch`);
+  }
+});
+
+test("a pitch too high for the model's rate is taken out rather than turned into a lower one", () => {
+  assert.ok(level(resample(tone(12000, 44100), 44100)) < 0.01);
+  assert.ok(level(resample(tone(15000, 48000), 48000)) < 0.01);
+});
+
+test("a recording slower than the model's rate, as from a Bluetooth headset, is brought up to it with its pitch kept", () => {
+  const higher = resample(tone(1000, 8000), 8000);
+  assert.equal(higher.length, 16000);
+  assert.ok(Math.abs(level(higher) - Math.SQRT1_2) < 0.05, `came out at level ${level(higher)}`);
+  assert.ok(Math.abs(crossings(higher) - 2000) <= 2);
+});
+
+test("a recording already at the model's rate is passed on untouched", () => {
+  const samples = tone(1000, 16000);
+  assert.equal(resample(samples, 16000), samples);
+});
+
+test("a recording counts as silent only when no sample rises above the faintest hiss", () => {
+  assert.equal(audible(new Float32Array(1000)), false);
+  assert.equal(audible(new Float32Array(1000).fill(0.005)), false);
+  const click = new Float32Array(1000);
+  click[500] = -0.2;
+  assert.equal(audible(click), true);
+});
+
+// A minute and ten seconds of talk at a rate that keeps the test quick, silent only during the given pauses.
+const TALK_RATE = 1000;
+function talk(pauses, seconds = 70) {
+  const samples = tone(100, TALK_RATE, seconds);
+  for (const [from, to] of pauses) samples.fill(0, from * TALK_RATE, to * TALK_RATE);
+  return samples;
+}
+const lengths = (parts) => parts.map((part) => part.length / TALK_RATE);
+
+test("a recording the model can take in at once is passed on whole", () => {
+  const samples = talk([[10, 10.5]], 29);
+  const parts = stretches(samples, TALK_RATE);
+  assert.equal(parts.length, 1);
+  assert.equal(parts[0].length, samples.length);
+});
+
+test("a longer recording is cut in the pauses, into stretches the model can take in, with nothing lost or repeated", () => {
+  const samples = talk([[12, 12.4], [26, 26.4], [41, 41.4], [55, 55.4]]);
+  const parts = stretches(samples, TALK_RATE);
+  const [first, second, third] = lengths(parts);
+  assert.equal(parts.length, 3);
+  assert.ok(first > 26 && first < 26.4, `first cut at ${first} s`);
+  assert.ok(first + second > 55 && first + second < 55.4, `second cut at ${first + second} s`);
+  assert.ok(Math.max(first, second, third) <= 30);
+  assert.deepEqual(Float32Array.from(parts.flatMap((part) => [...part])), samples);
+});
+
+test("a long recording without a single pause is still cut into stretches the model can take in", () => {
+  const samples = talk([]);
+  const parts = stretches(samples, TALK_RATE);
+  assert.ok(Math.max(...lengths(parts)) <= 30);
+  assert.ok(Math.min(...lengths(parts)) >= 10);
+  assert.equal(parts.reduce((length, part) => length + part.length, 0), samples.length);
+});
+
+test("the model's notes of sounds that are not speech are left out of the text", () => {
+  assert.equal(tidy(" I was out of my depth. [BLANK_AUDIO]"), "I was out of my depth.");
+  assert.equal(tidy(" (music) Well,  it took a month. [ Silence ]"), "Well, it took a month.");
+  assert.equal(tidy(" [BLANK_AUDIO]"), "");
 });
